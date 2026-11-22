@@ -32,6 +32,14 @@ set(CMAKE_CXX_FLAGS_PROFILE "${CMAKE_CXX_FLAGS_RELEASE}")
 # Use Unicode for all projects.
 add_definitions(-DUNICODE -D_UNICODE)
 
+# MSVC 14.52+ (VS 18 на раннерах windows-latest в CI) жёстко запрещает
+# <experimental/coroutine> через static_assert, а его использует
+# flutter_local_notifications_windows 1.0.3 (тянется из
+# flutter_local_notifications 19.x). Снимаем assert до обновления
+# плагина. Определение на уровне каталога — распространяется и на
+# плагины, подключаемые через generated_plugins.cmake ниже.
+add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+
 # Compilation settings that should be applied to most targets.
 #
 # Be cautious about adding new options here, as plugins use this function by
