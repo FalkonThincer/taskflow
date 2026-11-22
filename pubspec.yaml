@@ -1,0 +1,47 @@
+name: taskflow
+description: "TaskFlow — локальный офлайн-first таск-менеджер (Windows / Android / Linux)."
+publish_to: "none"
+version: 1.5.1+7
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.5.0
+  go_router: ^18.1.4
+  drift: ^2.20.0
+  drift_flutter: ^0.3.1
+  uuid: ^4.4.0
+  intl: ^0.20.3
+  flutter_local_notifications: ^19.5.0
+  timezone: ^0.10.0
+  flutter_timezone: ^4.1.1
+  table_calendar: ^3.2.0
+  path: ^1.9.0
+  path_provider: ^2.1.5
+  sqlite3: ^3.5.2
+  shared_preferences: ^2.3.3
+  window_manager: ^0.6.0
+  tray_manager: ^0.8.3
+  home_widget: ^0.10.0
+  windows_single_instance: ^1.2.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  build_runner: ^2.4.11
+  drift_dev: ^2.20.0
+
+# Уведомления (flutter_local_notifications + timezone), watcher (dart:io),
+# локальный API на dart:io HttpServer (без внешних зависимостей).
+# Ссылки вида FR-N в комментариях — см. ARCHITECTURE.md.
+
+flutter:
+  uses-material-design: true
+  assets:
+    # Иконка трея (FR-8.4); основная иконка приложения берётся из
+    # windows/runner/resources и android mipmaps, сюда не входит.
+    - assets/icon/tray_icon.ico
+    - assets/icon/taskflow_icon.png

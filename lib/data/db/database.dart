@@ -1,0 +1,134 @@
+import 'dart:io';
+
+import 'package:drift/drift.dart';
+import 'package:drift/native.dart';
+import 'package:drift_flutter/drift_flutter.dart';
+
+part 'database.g.dart';
+
+/// Имя рабочей копии БД (FR-10.1): когда задана общая синхронизируемая
+/// папка, приложение работает с приватной копией в documents, а общий
+/// файл открывается только на время чтения/записи копии — так он не
+/// заблокирован для Syncthing и прочих средств синхронизации.
+const kWorkingFileName = 'taskflow.work.sqlite';
+
+/// Открытие БД: [filePath] == null — файл по умолчанию в documents
+/// через drift_flutter; иначе — конкретный файл (рабочая копия).
+QueryExecutor _openDatabase(String? filePath) {
+  if (filePath == null || filePath.isEmpty) return driftDatabase(name: 'taskflow');
+  return NativeDatabase.createInBackground(File(filePath));
+}
+
+/// Схема соответствует ARCHITECTURE.md (раздел 3). Время — unix ms (int).
+class Tasks extends Table {
+  TextColumn get id => text()();
+  TextColumn get title => text()();
+  TextColumn get notes => text().withDefault(const Constant(''))();
+  TextColumn get status => text().withDefault(const Constant('active'))();
+  IntColumn get priority => integer().withDefault(const Constant(3))();
+  IntColumn get effort => integer().withDefault(const Constant(3))();
+  IntColumn get deadline => integer().nullable()();
+  IntColumn get scheduledAt => integer().nullable()();
+  IntColumn get durationMin => integer().nullable()();
+  TextColumn get parentId => text().nullable()();
+  TextColumn get prepForId => text().nullable()();
+  TextColumn get projectId => text().nullable()();
+  IntColumn get snoozedCount => integer().withDefault(const Constant(0))();
+  IntColumn get boostUntil => integer().nullable()();
+  IntColumn get boostedAt => integer().nullable()();
+  IntColumn get snoozedUntil => integer().nullable()(); // v2: «отложить до» (legacy с v3)
+  RealColumn get scoreOffset =>
+      real().withDefault(const Constant(0))(); // v3: ручной буст/дебуст
+  IntColumn get scoreOffsetUntil => integer().nullable()(); // v3: срок offset
+  IntColumn get sortIndex => integer().withDefault(const Constant(0))();
+  IntColumn get createdAt => integer()();
+  IntColumn get updatedAt => integer()();
+  IntColumn get completedAt => integer().nullable()();
+  IntColumn get version => integer().withDefault(const Constant(1))();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class Tags extends Table {
+  TextColumn get id => text()();
+  TextColumn get name => text().unique()();
+  TextColumn get color => text().nullable()();
+  IntColumn get createdAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class TaskTags extends Table {
+  TextColumn get taskId => text()();
+  TextColumn get tagId => text()();
+
+  @override
+  Set<Column> get primaryKey => {taskId, tagId};
+}
+
+class Projects extends Table {
+  TextColumn get id => text()();
+  TextColumn get name => text().unique()();
+  TextColumn get color => text().nullable()();
+  BoolColumn get archived => boolean().withDefault(const Constant(false))();
+  IntColumn get createdAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class Reminders extends Table {
+  TextColumn get id => text()();
+  TextColumn get taskId => text()();
+  IntColumn get offsetMin => integer()();
+  TextColumn get kind => text()(); // 'deadline' | 'event'
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class ChangeLogs extends Table {
+  IntColumn get seq => integer().autoIncrement()();
+  TextColumn get taskId => text()();
+  TextColumn get op => text()(); // 'upsert' | 'delete'
+  TextColumn get payload => text().nullable()();
+  IntColumn get at => integer()();
+}
+
+class Settings extends Table {
+  TextColumn get key => text()();
+  TextColumn get value => text()();
+
+  @override
+  Set<Column> get primaryKey => {key};
+}
+
+@DriftDatabase(
+    tables: [Tasks, Tags, TaskTags, Projects, Reminders, ChangeLogs, Settings])
+class AppDatabase extends _$AppDatabase {
+  AppDatabase([String? dir]) : super(_openDatabase(dir));
+
+  /// Конструктор для тестов (in-memory).
+  AppDatabase.forTesting(super.executor);
+
+  @override
+  int get schemaVersion => 3;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onUpgrade: (migrator, from, to) async {
+          // v1 → v2 (FR-6.2): поле «отложить до» (snoozed_until).
+          if (from < 2) {
+            await migrator.addColumn(tasks, tasks.snoozedUntil);
+          }
+          // v2 → v3 (FR-6.3): ручное смещение скоринга вместо буста и
+          // snooze-to-date — score_offset + score_offset_until.
+          if (from < 3) {
+            await migrator.addColumn(tasks, tasks.scoreOffset);
+            await migrator.addColumn(tasks, tasks.scoreOffsetUntil);
+          }
+        },
+      );
+}

@@ -1,0 +1,130 @@
+import 'models.dart';
+
+/// Конфигурация формулы фокуса (FR-6). Все коэффициенты редактируемы
+/// пользователем в настройках.
+class FocusConfig {
+  final double priorityWeight; // 10
+  final double urgencyWeight; // 25
+  final double ageBonusPerDay; // 0.1
+  final double ageBonusCap; // 5
+  final double effortPenaltyPerPoint; // 1
+  final double eventBoostScore; // 1000
+  final Duration eventBoostWindow; // 60 минут до начала
+
+  const FocusConfig({
+    this.priorityWeight = 10,
+    this.urgencyWeight = 25,
+    this.ageBonusPerDay = 0.1,
+    this.ageBonusCap = 5,
+    this.effortPenaltyPerPoint = 1,
+    this.eventBoostScore = 1000,
+    this.eventBoostWindow = const Duration(minutes: 60),
+  });
+}
+
+/// Фиксированный дебуст кнопки «Отложить» у фокус-задачи (FR-6.3).
+const double focusSnoozeOffset = -1000;
+
+/// Конец текущих суток — срок действия ручного смещения (буст/дебуст).
+DateTime endOfDay(DateTime now) => DateTime(now.year, now.month, now.day + 1);
+
+/// Нелинейная срочность по близости дедлайна (таблица ARCHITECTURE.md, FR-6).
+double urgency(DateTime? deadline, DateTime now) {
+  if (deadline == null) return 0;
+  final delta = deadline.difference(now);
+  if (delta.isNegative) {
+    final overdueDays = (-delta.inHours / 24).floor();
+    return (1.0 + 0.1 * overdueDays).clamp(1.0, 1.5);
+  }
+  if (delta.inHours <= 24) return 0.9;
+  if (delta.inHours <= 48) return 0.7;
+  if (delta.inDays <= 7) return 0.4;
+  if (delta.inDays <= 30) return 0.15;
+  return 0;
+}
+
+double ageBonus(DateTime createdAt, DateTime now, FocusConfig cfg) {
+  final days = now.difference(createdAt).inHours / 24.0;
+  final bonus = days * cfg.ageBonusPerDay;
+  return bonus > cfg.ageBonusCap ? cfg.ageBonusCap : bonus;
+}
+
+/// Событие «наступило»: окно eventBoostWindow до начала и далее до закрытия.
+bool inEventWindow(TaskItem t, DateTime now, FocusConfig cfg) {
+  final start = t.scheduledAt;
+  if (start == null) return false;
+  return !now.isBefore(start.subtract(cfg.eventBoostWindow));
+}
+
+/// Базовый скоринг задачи без ярусных надбавок и ручного смещения
+/// (события обрабатываются компаратором очереди, см. [focusQueue]).
+double scoreOf(TaskItem t, DateTime now, [FocusConfig cfg = const FocusConfig()]) {
+  return cfg.priorityWeight * t.priority +
+      cfg.urgencyWeight * urgency(t.deadline, now) +
+      ageBonus(t.createdAt, now, cfg) -
+      cfg.effortPenaltyPerPoint * t.effort;
+}
+
+/// Активное ручное смещение (FR-6.3): 0, если не задано или истекло.
+double effectiveScoreOffset(TaskItem t, DateTime now) =>
+    (t.scoreOffsetUntil != null && t.scoreOffsetUntil!.isAfter(now))
+        ? t.scoreOffset
+        : 0;
+
+/// Итоговый скоринг с учётом ручного смещения.
+double effectiveScore(TaskItem t, DateTime now,
+        [FocusConfig cfg = const FocusConfig()]) =>
+    scoreOf(t, now, cfg) + effectiveScoreOffset(t, now);
+
+/// Какое смещение нужно задаче с базовым скорингом [base], чтобы встать
+/// между соседями с итоговыми скорингами [above] (выше) и [below] (ниже).
+/// null — край очереди: ставим на 1 выше верхней / на 1 ниже нижней.
+double offsetForPosition({
+  required double base,
+  double? above,
+  double? below,
+}) {
+  final double target;
+  if (above == null && below == null) {
+    return 0;
+  } else if (above == null) {
+    target = below! + 1;
+  } else if (below == null) {
+    target = above - 1;
+  } else {
+    target = (above + below) / 2;
+  }
+  return target - base;
+}
+
+/// Фокус-очередь (FR-6, FR-6.3). Порядок:
+/// 1. Ярус наступивших событий — по времени начала (раньше = выше).
+/// 2. Обычная очередь — effectiveScore DESC, createdAt ASC (FIFO), id ASC.
+List<TaskItem> focusQueue(
+  List<TaskItem> tasks,
+  DateTime now, {
+  FocusConfig cfg = const FocusConfig(),
+}) {
+  final active = tasks.where((t) => t.status == TaskStatus.active).toList();
+  active.sort((a, b) => _compare(a, b, now, cfg));
+  return active;
+}
+
+int _compare(TaskItem a, TaskItem b, DateTime now, FocusConfig cfg) {
+  final ea = inEventWindow(a, now, cfg);
+  final eb = inEventWindow(b, now, cfg);
+  if (ea != eb) return ea ? -1 : 1;
+  if (ea && eb) {
+    final c = a.scheduledAt!.compareTo(b.scheduledAt!);
+    return c != 0 ? c : _fifo(a, b);
+  }
+
+  final c = effectiveScore(b, now, cfg).compareTo(effectiveScore(a, now, cfg));
+  return c != 0 ? c : _fifo(a, b);
+}
+
+/// FIFO-тай-брейкер: раньше созданная — выше; id — финальный детерминизм.
+int _fifo(TaskItem a, TaskItem b) {
+  final c = a.createdAt.compareTo(b.createdAt);
+  return c != 0 ? c : a.id.compareTo(b.id);
+}

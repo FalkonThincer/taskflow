@@ -1,0 +1,703 @@
+import 'dart:convert';
+import 'dart:io' show Directory;
+
+import 'package:drift/drift.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
+
+import '../domain/focus_score.dart';
+import '../domain/models.dart';
+import '../domain/quick_parse.dart';
+import '../domain/tree_rules.dart';
+import 'db/database.dart';
+
+/// Шина локальных записей: watcher синхронизации (FR-10) подписывается
+/// на неё, чтобы не принимать собственные записи за внешнюю замену файла.
+class LocalWriteBus {
+  void Function()? listener;
+  void notify() => listener?.call();
+}
+
+final localWriteBusProvider = Provider<LocalWriteBus>((ref) => LocalWriteBus());
+
+/// Инициализируется в main() через override (SharedPreferences — async).
+final sharedPrefsProvider = Provider<SharedPreferences>(
+  (ref) => throw UnimplementedError('sharedPrefsProvider: задайте override в main()'),
+);
+
+/// Папка данных (FR-10): null = папка документов по умолчанию.
+/// Это папка ОБЩЕГО (синхронизируемого) файла.
+final dbDirProvider = Provider<String?>((ref) {
+  final dir = ref.watch(sharedPrefsProvider).getString('db_dir');
+  return (dir == null || dir.trim().isEmpty) ? null : dir.trim();
+});
+
+/// Каталог документов приложения; задаётся override в main().
+final docsDirProvider = Provider<Directory>(
+  (ref) => throw UnimplementedError('docsDirProvider: задайте override в main()'),
+);
+
+/// Путь рабочей копии БД (FR-10.1): при заданной общей папке приложение
+/// работает с приватной копией, чтобы не держать общий файл заблокированным.
+final workingDbPathProvider = Provider<String>((ref) {
+  return p.join(ref.watch(docsDirProvider).path, kWorkingFileName);
+});
+
+final dbProvider = Provider<AppDatabase>((ref) {
+  final custom = ref.watch(dbDirProvider);
+  // Без общей папки — файл по умолчанию в documents (он же и есть общий).
+  // С общей папкой — открываем только рабочую копию; синхронизацией
+  // занимается DbSyncService (FR-10.1).
+  final db =
+      custom == null ? AppDatabase() : AppDatabase(ref.watch(workingDbPathProvider));
+  ref.onDispose(() {
+    // close() может вызываться повторно (например, при восстановлении
+    // из бэкапа БД уже закрыта вручную) — это безопасно.
+    db.close().catchError((_) {});
+  });
+  return db;
+});
+
+final tasksRepositoryProvider = Provider<TasksRepository>(
+  (ref) => TasksRepository(ref.watch(dbProvider), ref.watch(localWriteBusProvider)),
+);
+
+final activeTasksProvider = StreamProvider<List<TaskItem>>(
+  (ref) => ref.watch(tasksRepositoryProvider).watchActive(),
+);
+
+/// Одна задача по id (для редактора и окна задачи).
+final taskProvider = StreamProvider.autoDispose.family<TaskItem?, String>(
+  (ref, id) => ref.watch(tasksRepositoryProvider).watchTask(id),
+);
+
+/// Активные события.
+final eventsProvider = StreamProvider<List<TaskItem>>(
+  (ref) => ref.watch(tasksRepositoryProvider).watchEvents(),
+);
+
+/// Все настройки key→value (таблица settings).
+final settingsProvider = StreamProvider<Map<String, String>>((ref) {
+  final db = ref.watch(dbProvider);
+  return db.select(db.settings).watch().map(
+        (rows) => {for (final r in rows) r.key: r.value},
+      );
+});
+
+final settingsRepositoryProvider = Provider<SettingsRepository>(
+  (ref) => SettingsRepository(ref.watch(dbProvider)),
+);
+
+class SettingsRepository {
+  final AppDatabase db;
+  SettingsRepository(this.db);
+
+  Future<void> set(String key, String value) {
+    return db.into(db.settings).insertOnConflictUpdate(
+        SettingsCompanion(key: Value(key), value: Value(value)));
+  }
+
+  Future<String?> get(String key) async {
+    final row = await (db.select(db.settings)..where((s) => s.key.equals(key)))
+        .getSingleOrNull();
+    return row?.value;
+  }
+}
+
+/// Конфигурация формулы фокуса из настроек (FR-6).
+final focusConfigProvider = Provider<FocusConfig>((ref) {
+  final s = ref.watch(settingsProvider).value ?? const <String, String>{};
+  double d(String key, double def) => double.tryParse(s[key] ?? '') ?? def;
+  return FocusConfig(
+    priorityWeight: d('focus_priority_weight', 10),
+    urgencyWeight: d('focus_urgency_weight', 25),
+    effortPenaltyPerPoint: d('focus_effort_penalty', 1),
+  );
+});
+
+/// Фокус-задача общего пула — вершина фокус-очереди (FR-6).
+final focusTaskProvider = Provider<TaskItem?>((ref) {
+  final tasks = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
+  final queue =
+      focusQueue(tasks, DateTime.now(), cfg: ref.watch(focusConfigProvider));
+  return queue.isEmpty ? null : queue.first;
+});
+
+final tagsProvider = StreamProvider<List<Tag>>(
+  (ref) => ref.watch(dbProvider).select(ref.watch(dbProvider).tags).watch(),
+);
+
+final projectsProvider = StreamProvider<List<Project>>(
+  (ref) => ref.watch(dbProvider).select(ref.watch(dbProvider).projects).watch(),
+);
+
+/// Контекст подпула для предзаполнения быстрого ввода (FR-3).
+class PoolContext {
+  final String? projectId;
+  final String? tagId;
+  const PoolContext({this.projectId, this.tagId});
+}
+
+class TasksRepository {
+  final AppDatabase db;
+  final LocalWriteBus _writes;
+  static const _uuid = Uuid();
+
+  TasksRepository(this.db, this._writes);
+
+  // --- mapping -----------------------------------------------------------
+
+  TaskItem toDomain(Task row) => TaskItem(
+        id: row.id,
+        title: row.title,
+        notes: row.notes,
+        status: TaskStatus.values.byName(row.status),
+        priority: row.priority,
+        effort: row.effort,
+        deadline: _fromMs(row.deadline),
+        scheduledAt: _fromMs(row.scheduledAt),
+        durationMin: row.durationMin,
+        parentId: row.parentId,
+        projectId: row.projectId,
+        snoozedCount: row.snoozedCount,
+        boostUntil: _fromMs(row.boostUntil),
+        boostedAt: _fromMs(row.boostedAt),
+        snoozedUntil: _fromMs(row.snoozedUntil),
+        scoreOffset: row.scoreOffset,
+        scoreOffsetUntil: _fromMs(row.scoreOffsetUntil),
+        createdAt: _fromMs(row.createdAt)!,
+        updatedAt: _fromMs(row.updatedAt)!,
+        completedAt: _fromMs(row.completedAt),
+        version: row.version,
+      );
+
+  static DateTime? _fromMs(int? ms) =>
+      ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  static int _ms(DateTime dt) => dt.millisecondsSinceEpoch;
+
+  // --- queries -----------------------------------------------------------
+
+  Stream<List<TaskItem>> watchActive() =>
+      (db.select(db.tasks)..where((t) => t.status.equals('active')))
+          .watch()
+          .map((rows) => rows.map(toDomain).toList());
+
+  Stream<TaskItem?> watchTask(String id) =>
+      (db.select(db.tasks)..where((t) => t.id.equals(id)))
+          .watchSingleOrNull()
+          .map((row) => row == null ? null : toDomain(row));
+
+  /// Активные события.
+  Stream<List<TaskItem>> watchEvents() => (db.select(db.tasks)
+        ..where((t) => t.status.equals('active') & t.scheduledAt.isNotNull()))
+      .watch()
+      .map((rows) => rows.map(toDomain).toList());
+
+  /// Задачи подпула (FR-3). Без фильтров — общий пул.
+  /// Сырой порядок — по созданию; отображаемый порядок очереди считает
+  /// слой домена (focusQueue, FR-3.2).
+  Stream<List<TaskItem>> watchPool({String? projectId, String? tagId}) {
+    if (tagId != null) {
+      final query = db.select(db.tasks).join([
+        innerJoin(db.taskTags, db.taskTags.taskId.equalsExp(db.tasks.id)),
+      ])
+        ..where(
+            db.tasks.status.equals('active') & db.taskTags.tagId.equals(tagId))
+        ..orderBy([OrderingTerm.asc(db.tasks.createdAt)]);
+      return query.watch().map(
+          (rows) => rows.map((r) => toDomain(r.readTable(db.tasks))).toList());
+    }
+    final query = db.select(db.tasks)
+      ..where((t) => t.status.equals('active'))
+      ..orderBy([
+        (t) => OrderingTerm.asc(t.createdAt),
+      ]);
+    if (projectId != null) {
+      query.where((t) => t.projectId.equals(projectId));
+    }
+    return query.watch().map((rows) => rows.map(toDomain).toList());
+  }
+
+  /// Имена тегов задачи.
+  Future<List<String>> getTagNames(String taskId) async {
+    final query = db.select(db.taskTags).join([
+      innerJoin(db.tags, db.tags.id.equalsExp(db.taskTags.tagId)),
+    ])
+      ..where(db.taskTags.taskId.equals(taskId));
+    final rows = await query.get();
+    return rows.map((r) => r.readTable(db.tags).name).toList();
+  }
+
+  Future<List<TaskItem>> getAll() => _allTasks();
+
+  // --- commands ----------------------------------------------------------
+
+  /// Быстрое создание из строки ввода (FR-1, FR-1.1) с учётом контекста
+  /// подпула (FR-3). Нераспознанный текст становится названием.
+  Future<String> quickCreate(ParsedQuickInput parsed,
+      {PoolContext? pool}) async {
+    return createTask(
+      title: parsed.title,
+      priority: parsed.priority ?? 3,
+      effort: parsed.effort ?? 3,
+      deadline: parsed.deadline,
+      scheduledAt: parsed.scheduledAt,
+      projectName: parsed.project,
+      tagNames: parsed.tags,
+      pool: pool,
+    );
+  }
+
+  /// Полное создание задачи (из редактора или быстрого ввода).
+  /// После вставки применяются доменные правила updateTask
+  /// (наследование от родителя, взаимоисключение дедлайна/события).
+  Future<String> createTask({
+    required String title,
+    String notes = '',
+    int priority = 3,
+    int effort = 3,
+    DateTime? deadline,
+    DateTime? scheduledAt,
+    String? projectId,
+    String? projectName,
+    String? parentId,
+    List<String> tagNames = const [],
+    PoolContext? pool,
+  }) async {
+    final now = DateTime.now();
+    if (title.trim().isEmpty) {
+      throw ArgumentError('Название задачи пустое');
+    }
+    final id = _uuid.v4();
+    await db.transaction(() async {
+      var effectiveProjectId = projectId ?? pool?.projectId;
+      if (effectiveProjectId == null && projectName != null) {
+        effectiveProjectId = await _ensureProject(projectName, now);
+      }
+
+      await db.into(db.tasks).insert(TasksCompanion(
+            id: Value(id),
+            title: Value(title.trim()),
+            notes: Value(notes),
+            status: const Value('active'),
+            priority: Value(priority),
+            effort: Value(effort),
+            deadline: Value(deadline != null ? _ms(deadline) : null),
+            scheduledAt:
+                Value(scheduledAt != null ? _ms(scheduledAt) : null),
+            projectId: Value(effectiveProjectId),
+            parentId: Value(parentId),
+            createdAt: Value(_ms(now)),
+            updatedAt: Value(_ms(now)),
+          ));
+
+      final tagIds = <String>{
+        if (pool?.tagId != null) pool!.tagId!,
+        for (final name in tagNames) await _ensureTag(name, now),
+      };
+      for (final tagId in tagIds) {
+        await db
+            .into(db.taskTags)
+            .insert(TaskTagsCompanion(taskId: Value(id), tagId: Value(tagId)));
+      }
+
+      await _log(id, 'upsert', null, now);
+    });
+
+    final row =
+        await (db.select(db.tasks)..where((t) => t.id.equals(id))).getSingle();
+    await updateTask(toDomain(row), tagNames: null);
+    _writes.notify();
+    return id;
+  }
+
+  /// Обновление задачи из редактора (FR-2).
+  ///
+  /// [tagNames]: null — теги не трогать; список — заменить теги целиком.
+  ///
+  /// Правила:
+  /// - цикл дерева запрещён (FR-4);
+  /// - дочерняя задача события — подготовительная: её дедлайн = началу
+  ///   родительского события (FR-5);
+  /// - наследование от родителя (FR-4): проект (если не задан),
+  ///   теги (слияние);
+  /// - дедлайн и начало события взаимоисключающи;
+  /// - сдвиг события пересчитывает дедлайны дочерних задач (FR-5).
+  Future<void> updateTask(TaskItem t, {List<String>? tagNames}) async {
+    final now = DateTime.now();
+
+    if (t.parentId != null) {
+      final all = await _allTasks();
+      if (wouldCreateCycle(t.id, t.parentId!, all)) {
+        throw StateError('Нельзя назначить родителя: образуется цикл');
+      }
+    }
+
+    var effective = t;
+    final inheritedTags = <String>[];
+
+    // FR-4/FR-5: наследование от родителя.
+    if (t.parentId != null) {
+      final parent = await (db.select(db.tasks)
+            ..where((x) => x.id.equals(t.parentId!)))
+          .getSingleOrNull();
+      if (parent != null) {
+        if (effective.projectId == null && parent.projectId != null) {
+          effective = effective.copyWith(projectId: () => parent.projectId);
+        }
+        inheritedTags.addAll(await getTagNames(parent.id));
+        // Родитель — событие: дочерняя задача становится подготовительной.
+        if (parent.scheduledAt != null && effective.scheduledAt == null) {
+          effective =
+              effective.copyWith(deadline: () => _fromMs(parent.scheduledAt));
+        }
+      }
+    }
+
+    // Дедлайн и начало события взаимоисключающи.
+    if (effective.scheduledAt != null) {
+      effective = effective.copyWith(deadline: () => null);
+    }
+
+    await db.transaction(() async {
+      await (db.update(db.tasks)..where((x) => x.id.equals(effective.id)))
+          .write(TasksCompanion(
+        title: Value(effective.title),
+        notes: Value(effective.notes),
+        priority: Value(effective.priority),
+        effort: Value(effective.effort),
+        deadline: Value(
+            effective.deadline != null ? _ms(effective.deadline!) : null),
+        scheduledAt: Value(effective.scheduledAt != null
+            ? _ms(effective.scheduledAt!)
+            : null),
+        parentId: Value(effective.parentId),
+        prepForId: const Value(null), // legacy-поле больше не используется
+        projectId: Value(effective.projectId),
+        updatedAt: Value(_ms(now)),
+      ));
+
+      // Теги: полная замена, если передан список; в любом случае
+      // добавляем унаследованные от родителя.
+      if (tagNames != null || inheritedTags.isNotEmpty) {
+        final base = tagNames ?? await getTagNames(effective.id);
+        final merged = <String>{...base, ...inheritedTags};
+        await (db.delete(db.taskTags)
+              ..where((x) => x.taskId.equals(effective.id)))
+            .go();
+        for (final name in merged) {
+          final tagId = await _ensureTag(name, now);
+          await db.into(db.taskTags).insert(TaskTagsCompanion(
+              taskId: Value(effective.id), tagId: Value(tagId)));
+        }
+      }
+
+      await _log(effective.id, 'upsert', null, now);
+    });
+
+    // Сдвиг события → пересчёт дедлайнов дочерних (подготовительных) задач.
+    if (effective.scheduledAt != null) {
+      final childRows = await (db.select(db.tasks)
+            ..where((x) =>
+                x.parentId.equals(effective.id) & x.status.equals('active')))
+          .get();
+      for (final c in childRows) {
+        final child = toDomain(c);
+        if (child.scheduledAt == null) {
+          await (db.update(db.tasks)..where((x) => x.id.equals(child.id)))
+              .write(
+            TasksCompanion(
+              deadline: Value(_ms(effective.scheduledAt!)),
+              updatedAt: Value(_ms(now)),
+            ),
+          );
+          await _log(child.id, 'upsert', null, now);
+        }
+      }
+    }
+    _writes.notify();
+  }
+
+  /// Закрытие задачи с проверкой инварианта дерева (FR-4).
+  /// Бросает [StateError], если есть активные потомки, — UI показывает
+  /// диалог выбора (каскад/отвязка, см. close_parent_dialog).
+  Future<void> completeTask(String id) async {
+    final all = await _allTasks();
+    if (!canClose(id, all)) {
+      final blockers = activeDescendants(id, all);
+      throw StateError(
+          'Задача имеет активных потомков: ${blockers.map((t) => t.title).join(', ')}');
+    }
+    final now = DateTime.now();
+    await (db.update(db.tasks)..where((t) => t.id.equals(id))).write(
+      TasksCompanion(
+        status: const Value('done'),
+        completedAt: Value(_ms(now)),
+        updatedAt: Value(_ms(now)),
+      ),
+    );
+    await _log(id, 'upsert', null, now);
+    _writes.notify();
+  }
+
+  /// Применение плана закрытия родителя (FR-4): каскад + отвязка,
+  /// одной атомарной транзакцией.
+  Future<void> completeWithPlan(String parentId, CloseParentPlan plan) async {
+    final all = await _allTasks();
+    final error = plan.validate(parentId, all);
+    if (error != null) throw StateError(error);
+
+    final now = DateTime.now();
+    await db.transaction(() async {
+      final closeIds = plan.allCloseTargets(all)..add(parentId);
+      for (final id in closeIds) {
+        await (db.update(db.tasks)..where((t) => t.id.equals(id))).write(
+          TasksCompanion(
+            status: const Value('done'),
+            completedAt: Value(_ms(now)),
+            updatedAt: Value(_ms(now)),
+          ),
+        );
+        await _log(id, 'upsert', null, now);
+      }
+      for (final id in plan.detachIds) {
+        await (db.update(db.tasks)..where((t) => t.id.equals(id))).write(
+          TasksCompanion(
+            parentId: const Value(null),
+            updatedAt: Value(_ms(now)),
+          ),
+        );
+        await _log(id, 'upsert', null, now);
+      }
+    });
+    _writes.notify();
+  }
+
+  /// Окончательное удаление (FR-9): потомки отвязываются в общий пул,
+  /// в журнал пишется tombstone.
+  Future<void> deleteTask(String id) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      await (db.delete(db.taskTags)..where((x) => x.taskId.equals(id))).go();
+      await (db.delete(db.reminders)..where((x) => x.taskId.equals(id))).go();
+      await (db.update(db.tasks)..where((x) => x.parentId.equals(id))).write(
+        TasksCompanion(parentId: const Value(null), updatedAt: Value(_ms(now))),
+      );
+      await (db.delete(db.tasks)..where((x) => x.id.equals(id))).go();
+      await _log(id, 'delete', null, now);
+    });
+    _writes.notify();
+  }
+
+  /// Восстановить задачу из архива (FR-9).
+  Future<void> restoreTask(String id) async {
+    final now = DateTime.now();
+    await (db.update(db.tasks)..where((t) => t.id.equals(id))).write(
+      TasksCompanion(
+        status: const Value('active'),
+        completedAt: const Value(null),
+        updatedAt: Value(_ms(now)),
+      ),
+    );
+    await _log(id, 'upsert', null, now);
+    _writes.notify();
+  }
+
+  /// Скрытые (выполненные/отменённые) задачи для архива (FR-9).
+  Stream<List<TaskItem>> watchArchived() => (db.select(db.tasks)
+        ..where((t) => t.status.equals('active').not())
+        ..orderBy([(t) => OrderingTerm.desc(t.completedAt)]))
+      .watch()
+      .map((rows) => rows.map(toDomain).toList());
+
+  /// Автоочистка архива (FR-9): окончательно удалить задачи,
+  /// завершённые раньше N дней назад.
+  Future<void> purgeArchived(int olderThanDays) async {
+    final cutoff =
+        _ms(DateTime.now().subtract(Duration(days: olderThanDays)));
+    final rows = await (db.select(db.tasks)
+          ..where((t) =>
+              t.status.equals('active').not() &
+              t.completedAt.isSmallerThanValue(cutoff)))
+        .get();
+    for (final r in rows) {
+      await deleteTask(r.id);
+    }
+  }
+
+  // --- пулы: проекты и теги (FR-3.1) -------------------------------------
+
+  /// Архивация проекта без обработки задач (когда активных задач нет).
+  Future<void> archiveProject(String id) async {
+    final now = DateTime.now();
+    await (db.update(db.projects)..where((p) => p.id.equals(id))).write(
+      ProjectsCompanion(archived: const Value(true)),
+    );
+    await _log('project:$id', 'upsert', {'archived': true}, now);
+    _writes.notify();
+  }
+
+  /// Вернуть проект из архива.
+  Future<void> unarchiveProject(String id) async {
+    final now = DateTime.now();
+    await (db.update(db.projects)..where((p) => p.id.equals(id))).write(
+      ProjectsCompanion(archived: const Value(false)),
+    );
+    await _log('project:$id', 'upsert', {'archived': false}, now);
+    _writes.notify();
+  }
+
+  /// Закрытие проекта по аналогии с закрытием родительской задачи (FR-4):
+  /// для каждой активной задачи проекта выбирается действие — закрыть
+  /// ([closeIds]) или отвязать в общий пул ([detachIds]); затем проект
+  /// уходит в архив. Если активная задача не обработана — StateError.
+  Future<void> closeProject(String id,
+      {required Set<String> closeIds, required Set<String> detachIds}) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      final active = await (db.select(db.tasks)
+            ..where((t) => t.projectId.equals(id) & t.status.equals('active')))
+          .get();
+      final unhandled = active
+          .where((t) => !closeIds.contains(t.id) && !detachIds.contains(t.id));
+      if (unhandled.isNotEmpty) {
+        throw StateError('Не обработаны задачи проекта: '
+            '${unhandled.map((t) => t.title).join(', ')}');
+      }
+      for (final t in active) {
+        if (closeIds.contains(t.id)) {
+          await (db.update(db.tasks)..where((x) => x.id.equals(t.id))).write(
+            TasksCompanion(
+              status: const Value('done'),
+              completedAt: Value(_ms(now)),
+              updatedAt: Value(_ms(now)),
+            ),
+          );
+        } else {
+          await (db.update(db.tasks)..where((x) => x.id.equals(t.id))).write(
+            TasksCompanion(
+              projectId: const Value(null),
+              updatedAt: Value(_ms(now)),
+            ),
+          );
+        }
+        await _log(t.id, 'upsert', null, now);
+      }
+      await (db.update(db.projects)..where((p) => p.id.equals(id))).write(
+        ProjectsCompanion(archived: const Value(true)),
+      );
+      await _log('project:$id', 'upsert', {'archived': true}, now);
+    });
+    _writes.notify();
+  }
+
+  /// Окончательное удаление проекта: задачи отвязываются в общий пул
+  /// (сами задачи и их выполненность сохраняются).
+  Future<void> deleteProject(String id) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      await (db.update(db.tasks)..where((t) => t.projectId.equals(id))).write(
+        TasksCompanion(projectId: const Value(null), updatedAt: Value(_ms(now))),
+      );
+      await (db.delete(db.projects)..where((p) => p.id.equals(id))).go();
+      await _log('project:$id', 'delete', null, now);
+    });
+    _writes.notify();
+  }
+
+  /// Удаление тега: снимается со всех задач, задачи остаются в пулах.
+  Future<void> deleteTag(String id) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      await (db.delete(db.taskTags)..where((x) => x.tagId.equals(id))).go();
+      await (db.delete(db.tags)..where((t) => t.id.equals(id))).go();
+      await _log('tag:$id', 'delete', null, now);
+    });
+    _writes.notify();
+  }
+
+  /// Ручное смещение скоринга (FR-6.3): [offset] > 0 — буст, < 0 — дебуст,
+  /// действует до [until] (null — снять смещение). UI получает offset из
+  /// доменной функции offsetForPosition (перетаскивание в очереди) или
+  /// использует фиксированный focusSnoozeOffset (кнопка «Отложить» у
+  /// фокус-задачи).
+  Future<void> setScoreOffset(String id, double offset, DateTime? until) async {
+    final now = DateTime.now();
+    await (db.update(db.tasks)..where((t) => t.id.equals(id))).write(
+      TasksCompanion(
+        scoreOffset: Value(until == null ? 0 : offset),
+        scoreOffsetUntil: Value(until == null ? null : _ms(until)),
+        updatedAt: Value(_ms(now)),
+      ),
+    );
+    await _log(id, 'upsert', null, now);
+    _writes.notify();
+  }
+
+  // --- internals ---------------------------------------------------------
+
+  Future<String> _ensureTag(String name, DateTime now) async {
+    final existing =
+        await (db.select(db.tags)..where((t) => t.name.equals(name)))
+            .getSingleOrNull();
+    if (existing != null) return existing.id;
+    final id = _uuid.v4();
+    await db.into(db.tags).insert(TagsCompanion(
+        id: Value(id), name: Value(name), createdAt: Value(_ms(now))));
+    return id;
+  }
+
+  Future<String> _ensureProject(String name, DateTime now) async {
+    final existing =
+        await (db.select(db.projects)..where((p) => p.name.equals(name)))
+            .getSingleOrNull();
+    if (existing != null) return existing.id;
+    final id = _uuid.v4();
+    await db.into(db.projects).insert(ProjectsCompanion(
+        id: Value(id), name: Value(name), createdAt: Value(_ms(now))));
+    return id;
+  }
+
+  Future<List<TaskItem>> _allTasks() async =>
+      (await db.select(db.tasks).get()).map(toDomain).toList();
+
+  Future<void> _log(String taskId, String op, Object? payload, DateTime now) {
+    return db.into(db.changeLogs).insert(ChangeLogsCompanion(
+          taskId: Value(taskId),
+          op: Value(op),
+          payload: Value(payload == null ? null : jsonEncode(payload)),
+          at: Value(_ms(now)),
+        ));
+  }
+}
+
+/// Задачи конкретного подпула (FR-3).
+final poolTasksProvider = StreamProvider.autoDispose
+    .family<List<TaskItem>, ({String? projectId, String? tagId})>((ref, key) {
+  return ref
+      .watch(tasksRepositoryProvider)
+      .watchPool(projectId: key.projectId, tagId: key.tagId);
+});
+
+/// Фокус-задача конкретного подпула (FR-3).
+final poolFocusProvider = Provider.autoDispose
+    .family<TaskItem?, ({String? projectId, String? tagId})>((ref, key) {
+  final queue = ref.watch(poolQueueProvider(key));
+  return queue.isEmpty ? null : queue.first;
+});
+
+/// Отображаемый порядок задач пула — фокус-очередь (FR-3.2): чем ближе
+/// задача к фокусной, тем выше в списке. Ручное перетаскивание меняет
+/// score offset задачи, порядок пересчитывается сам.
+final poolQueueProvider = Provider.autoDispose
+    .family<List<TaskItem>, ({String? projectId, String? tagId})>((ref, key) {
+  final tasks = ref.watch(poolTasksProvider(key)).value ?? const <TaskItem>[];
+  return focusQueue(tasks, DateTime.now(), cfg: ref.watch(focusConfigProvider));
+});
+
+/// Архив: скрытые выполненные/отменённые задачи (FR-9).
+final archivedTasksProvider = StreamProvider<List<TaskItem>>(
+  (ref) => ref.watch(tasksRepositoryProvider).watchArchived(),
+);

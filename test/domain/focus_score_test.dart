@@ -1,0 +1,137 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:taskflow/domain/focus_score.dart';
+import 'package:taskflow/domain/models.dart';
+
+TaskItem task(
+  String id, {
+  int priority = 3,
+  int effort = 3,
+  DateTime? deadline,
+  DateTime? scheduledAt,
+  DateTime? boostUntil,
+  DateTime? boostedAt,
+  DateTime? snoozedUntil,
+  DateTime? createdAt,
+  int snoozed = 0,
+}) {
+  final created = createdAt ?? DateTime(2026, 1, 1);
+  return TaskItem(
+    id: id,
+    title: 'Task $id',
+    priority: priority,
+    effort: effort,
+    deadline: deadline,
+    scheduledAt: scheduledAt,
+    boostUntil: boostUntil,
+    boostedAt: boostedAt,
+    snoozedUntil: snoozedUntil,
+    snoozedCount: snoozed,
+    createdAt: created,
+    updatedAt: created,
+  );
+}
+
+void main() {
+  final now = DateTime(2026, 11, 11, 12, 0);
+
+  group('scoreOf', () {
+    test('выше приоритет — выше скоринг', () {
+      final low = task('a', priority: 2);
+      final high = task('b', priority: 5);
+      expect(scoreOf(high, now), greaterThan(scoreOf(low, now)));
+    });
+
+    test('ближе дедлайн — выше скоринг', () {
+      final far = task('a', deadline: now.add(const Duration(days: 20)));
+      final near = task('b', deadline: now.add(const Duration(hours: 5)));
+      expect(scoreOf(near, now), greaterThan(scoreOf(far, now)));
+    });
+
+    test('просроченный дедлайн даёт максимальную срочность', () {
+      expect(urgency(now.subtract(const Duration(days: 1)), now),
+          greaterThan(1.0));
+      expect(urgency(now.add(const Duration(hours: 10)), now), 0.9);
+      expect(urgency(now.add(const Duration(days: 60)), now), 0);
+    });
+  });
+
+  group('focusQueue', () {
+    test('FIFO: равный скоринг — первой созданная раньше', () {
+      final older = task('b', createdAt: DateTime(2026, 1, 1));
+      final newer = task('a', createdAt: DateTime(2026, 2, 1));
+      final queue = focusQueue([newer, older], now);
+      expect(queue.first.id, 'b');
+    });
+
+    test('финальный тай-брейкер — id', () {
+      final t1 = task('a', createdAt: DateTime(2026, 1, 1));
+      final t2 = task('b', createdAt: DateTime(2026, 1, 1));
+      final queue = focusQueue([t2, t1], now);
+      expect(queue.first.id, 'a');
+    });
+
+    test('положительный offset выводит задачу выше более приоритетной', () {
+      final plain = task('a', priority: 5);
+      final raised = task('b', priority: 1).applyBoost(
+          100, now.add(const Duration(hours: 3)));
+      final queue = focusQueue([plain, raised], now);
+      expect(queue.first.id, 'b');
+    });
+
+    test('дебуст −1000 опускает фокусную задачу вниз очереди', () {
+      final top = task('a', priority: 5)
+          .applyDeboost(1000, now.add(const Duration(hours: 3)));
+      final other = task('b', priority: 1);
+      final queue = focusQueue([top, other], now);
+      expect(queue.first.id, 'b');
+    });
+
+    test('истёкший offset не действует', () {
+      final was = task('a', priority: 1)
+          .applyBoost(100, now.subtract(const Duration(minutes: 1)));
+      final plain = task('b', priority: 5);
+      final queue = focusQueue([was, plain], now);
+      expect(queue.first.id, 'b');
+    });
+
+    test('наступившее событие выше задачи с бустом', () {
+      final raised = task('a', priority: 5)
+          .applyBoost(500, now.add(const Duration(hours: 3)));
+      final event = task('e',
+          scheduledAt: now.add(const Duration(minutes: 30)));
+      final queue = focusQueue([raised, event], now);
+      expect(queue.first.id, 'e');
+    });
+
+    test('выполненные задачи исключаются из очереди', () {
+      final done = TaskItem(
+        id: 'd',
+        title: 'done',
+        status: TaskStatus.done,
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+      );
+      final queue = focusQueue([done], now);
+      expect(queue, isEmpty);
+    });
+  });
+
+  group('offsetForPosition', () {
+    test('между соседями — середина интервала', () {
+      // base 50, соседи 100 и 60 → цель 80 → offset +30.
+      expect(offsetForPosition(base: 50, above: 100, below: 60), 30);
+    });
+
+    test('на вершину — на 1 выше верхней', () {
+      expect(offsetForPosition(base: 50, above: null, below: 100), 51);
+    });
+
+    test('в низ — на 1 ниже нижней', () {
+      expect(offsetForPosition(base: 50, above: 40, below: null), -11);
+    });
+
+    test('единственная задача — без смещения', () {
+      expect(offsetForPosition(base: 50, above: null, below: null), 0);
+    });
+  });
+}
