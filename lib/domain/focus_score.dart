@@ -71,10 +71,10 @@ double effectiveScoreOffset(TaskItem t, DateTime now) =>
         ? t.scoreOffset
         : 0;
 
-/// Итоговый скоринг с учётом ручного смещения.
+/// Итоговый скоринг с учётом бонуса пулов (FR-3.3) и ручного смещения.
 double effectiveScore(TaskItem t, DateTime now,
         [FocusConfig cfg = const FocusConfig()]) =>
-    scoreOf(t, now, cfg) + effectiveScoreOffset(t, now);
+    scoreOf(t, now, cfg) + t.poolBonus + effectiveScoreOffset(t, now);
 
 /// Какое смещение нужно задаче с базовым скорингом [base], чтобы встать
 /// между соседями с итоговыми скорингами [above] (выше) и [below] (ниже).

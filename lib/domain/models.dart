@@ -37,6 +37,11 @@ class TaskItem {
   final DateTime? completedAt;
   final int version;
 
+  /// Бонус пулов к фокус-скору (FR-3.3): сумма бонусов проекта и тегов
+  /// задачи. Не хранится в БД — вычисляется провайдером при построении
+  /// очереди; вне очереди всегда 0.
+  final double poolBonus;
+
   const TaskItem({
     required this.id,
     required this.title,
@@ -60,6 +65,7 @@ class TaskItem {
     this.scoreOffsetUntil,
     this.completedAt,
     this.version = 1,
+    this.poolBonus = 0,
   });
 
   bool get isEvent => scheduledAt != null;
@@ -99,6 +105,7 @@ class TaskItem {
     DateTime? updatedAt,
     DateTime? Function()? completedAt,
     int? version,
+    double? poolBonus,
   }) {
     return TaskItem(
       id: id,
@@ -125,6 +132,7 @@ class TaskItem {
       updatedAt: updatedAt ?? this.updatedAt,
       completedAt: completedAt != null ? completedAt() : this.completedAt,
       version: version ?? this.version,
+      poolBonus: poolBonus ?? this.poolBonus,
     );
   }
 }

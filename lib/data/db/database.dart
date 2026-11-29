@@ -56,6 +56,12 @@ class Tags extends Table {
   TextColumn get color => text().nullable()();
   IntColumn get createdAt => integer()();
 
+  /// Бонус пула к фокус-скору задач с этим тегом (FR-3.3, v4).
+  IntColumn get scoreBonus => integer().withDefault(const Constant(0))();
+
+  /// Ручной порядок пула в списке (FR-3.4, v4).
+  IntColumn get sortIndex => integer().withDefault(const Constant(0))();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -74,6 +80,12 @@ class Projects extends Table {
   TextColumn get color => text().nullable()();
   BoolColumn get archived => boolean().withDefault(const Constant(false))();
   IntColumn get createdAt => integer()();
+
+  /// Бонус пула к фокус-скору задач этого проекта (FR-3.3, v4).
+  IntColumn get scoreBonus => integer().withDefault(const Constant(0))();
+
+  /// Ручной порядок пула в списке (FR-3.4, v4).
+  IntColumn get sortIndex => integer().withDefault(const Constant(0))();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -114,7 +126,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -128,6 +140,14 @@ class AppDatabase extends _$AppDatabase {
           if (from < 3) {
             await migrator.addColumn(tasks, tasks.scoreOffset);
             await migrator.addColumn(tasks, tasks.scoreOffsetUntil);
+          }
+          // v3 → v4 (FR-3.3/FR-3.4): бонус пула к скору и ручной
+          // порядок пулов — score_bonus + sort_index у тегов и проектов.
+          if (from < 4) {
+            await migrator.addColumn(tags, tags.scoreBonus);
+            await migrator.addColumn(tags, tags.sortIndex);
+            await migrator.addColumn(projects, projects.scoreBonus);
+            await migrator.addColumn(projects, projects.sortIndex);
           }
         },
       );

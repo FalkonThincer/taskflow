@@ -110,7 +110,9 @@ class PoolView extends ConsumerWidget {
     double? score(TaskItem? t) =>
         t == null ? null : effectiveScore(t, now, cfg);
     final offset = offsetForPosition(
-      base: scoreOf(task, now, cfg),
+      // База включает бонус пула (FR-3.3): offset компенсирует именно
+      // разницу с соседями, бонус не должен «съедаться» перетаскиванием.
+      base: scoreOf(task, now, cfg) + task.poolBonus,
       above: score(above),
       below: score(below),
     );

@@ -1083,8 +1083,25 @@ class $TagsTable extends Tags with TableInfo<$TagsTable, Tag> {
   late final GeneratedColumn<int> createdAt = GeneratedColumn<int>(
       'created_at', aliasedName, false,
       type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _scoreBonusMeta =
+      const VerificationMeta('scoreBonus');
   @override
-  List<GeneratedColumn> get $columns => [id, name, color, createdAt];
+  late final GeneratedColumn<int> scoreBonus = GeneratedColumn<int>(
+      'score_bonus', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
+  static const VerificationMeta _sortIndexMeta =
+      const VerificationMeta('sortIndex');
+  @override
+  late final GeneratedColumn<int> sortIndex = GeneratedColumn<int>(
+      'sort_index', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
+  @override
+  List<GeneratedColumn> get $columns =>
+      [id, name, color, createdAt, scoreBonus, sortIndex];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -1116,6 +1133,16 @@ class $TagsTable extends Tags with TableInfo<$TagsTable, Tag> {
     } else if (isInserting) {
       context.missing(_createdAtMeta);
     }
+    if (data.containsKey('score_bonus')) {
+      context.handle(
+          _scoreBonusMeta,
+          scoreBonus.isAcceptableOrUnknown(
+              data['score_bonus']!, _scoreBonusMeta));
+    }
+    if (data.containsKey('sort_index')) {
+      context.handle(_sortIndexMeta,
+          sortIndex.isAcceptableOrUnknown(data['sort_index']!, _sortIndexMeta));
+    }
     return context;
   }
 
@@ -1133,6 +1160,10 @@ class $TagsTable extends Tags with TableInfo<$TagsTable, Tag> {
           .read(DriftSqlType.string, data['${effectivePrefix}color']),
       createdAt: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}created_at'])!,
+      scoreBonus: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}score_bonus'])!,
+      sortIndex: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}sort_index'])!,
     );
   }
 
@@ -1147,11 +1178,19 @@ class Tag extends DataClass implements Insertable<Tag> {
   final String name;
   final String? color;
   final int createdAt;
+
+  /// Бонус пула к фокус-скору задач с этим тегом (FR-3.3, v4).
+  final int scoreBonus;
+
+  /// Ручной порядок пула в списке (FR-3.4, v4).
+  final int sortIndex;
   const Tag(
       {required this.id,
       required this.name,
       this.color,
-      required this.createdAt});
+      required this.createdAt,
+      required this.scoreBonus,
+      required this.sortIndex});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -1161,6 +1200,8 @@ class Tag extends DataClass implements Insertable<Tag> {
       map['color'] = Variable<String>(color);
     }
     map['created_at'] = Variable<int>(createdAt);
+    map['score_bonus'] = Variable<int>(scoreBonus);
+    map['sort_index'] = Variable<int>(sortIndex);
     return map;
   }
 
@@ -1171,6 +1212,8 @@ class Tag extends DataClass implements Insertable<Tag> {
       color:
           color == null && nullToAbsent ? const Value.absent() : Value(color),
       createdAt: Value(createdAt),
+      scoreBonus: Value(scoreBonus),
+      sortIndex: Value(sortIndex),
     );
   }
 
@@ -1182,6 +1225,8 @@ class Tag extends DataClass implements Insertable<Tag> {
       name: serializer.fromJson<String>(json['name']),
       color: serializer.fromJson<String?>(json['color']),
       createdAt: serializer.fromJson<int>(json['createdAt']),
+      scoreBonus: serializer.fromJson<int>(json['scoreBonus']),
+      sortIndex: serializer.fromJson<int>(json['sortIndex']),
     );
   }
   @override
@@ -1192,6 +1237,8 @@ class Tag extends DataClass implements Insertable<Tag> {
       'name': serializer.toJson<String>(name),
       'color': serializer.toJson<String?>(color),
       'createdAt': serializer.toJson<int>(createdAt),
+      'scoreBonus': serializer.toJson<int>(scoreBonus),
+      'sortIndex': serializer.toJson<int>(sortIndex),
     };
   }
 
@@ -1199,12 +1246,16 @@ class Tag extends DataClass implements Insertable<Tag> {
           {String? id,
           String? name,
           Value<String?> color = const Value.absent(),
-          int? createdAt}) =>
+          int? createdAt,
+          int? scoreBonus,
+          int? sortIndex}) =>
       Tag(
         id: id ?? this.id,
         name: name ?? this.name,
         color: color.present ? color.value : this.color,
         createdAt: createdAt ?? this.createdAt,
+        scoreBonus: scoreBonus ?? this.scoreBonus,
+        sortIndex: sortIndex ?? this.sortIndex,
       );
   Tag copyWithCompanion(TagsCompanion data) {
     return Tag(
@@ -1212,6 +1263,9 @@ class Tag extends DataClass implements Insertable<Tag> {
       name: data.name.present ? data.name.value : this.name,
       color: data.color.present ? data.color.value : this.color,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      scoreBonus:
+          data.scoreBonus.present ? data.scoreBonus.value : this.scoreBonus,
+      sortIndex: data.sortIndex.present ? data.sortIndex.value : this.sortIndex,
     );
   }
 
@@ -1221,13 +1275,16 @@ class Tag extends DataClass implements Insertable<Tag> {
           ..write('id: $id, ')
           ..write('name: $name, ')
           ..write('color: $color, ')
-          ..write('createdAt: $createdAt')
+          ..write('createdAt: $createdAt, ')
+          ..write('scoreBonus: $scoreBonus, ')
+          ..write('sortIndex: $sortIndex')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, name, color, createdAt);
+  int get hashCode =>
+      Object.hash(id, name, color, createdAt, scoreBonus, sortIndex);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1235,7 +1292,9 @@ class Tag extends DataClass implements Insertable<Tag> {
           other.id == this.id &&
           other.name == this.name &&
           other.color == this.color &&
-          other.createdAt == this.createdAt);
+          other.createdAt == this.createdAt &&
+          other.scoreBonus == this.scoreBonus &&
+          other.sortIndex == this.sortIndex);
 }
 
 class TagsCompanion extends UpdateCompanion<Tag> {
@@ -1243,12 +1302,16 @@ class TagsCompanion extends UpdateCompanion<Tag> {
   final Value<String> name;
   final Value<String?> color;
   final Value<int> createdAt;
+  final Value<int> scoreBonus;
+  final Value<int> sortIndex;
   final Value<int> rowid;
   const TagsCompanion({
     this.id = const Value.absent(),
     this.name = const Value.absent(),
     this.color = const Value.absent(),
     this.createdAt = const Value.absent(),
+    this.scoreBonus = const Value.absent(),
+    this.sortIndex = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   TagsCompanion.insert({
@@ -1256,6 +1319,8 @@ class TagsCompanion extends UpdateCompanion<Tag> {
     required String name,
     this.color = const Value.absent(),
     required int createdAt,
+    this.scoreBonus = const Value.absent(),
+    this.sortIndex = const Value.absent(),
     this.rowid = const Value.absent(),
   })  : id = Value(id),
         name = Value(name),
@@ -1265,6 +1330,8 @@ class TagsCompanion extends UpdateCompanion<Tag> {
     Expression<String>? name,
     Expression<String>? color,
     Expression<int>? createdAt,
+    Expression<int>? scoreBonus,
+    Expression<int>? sortIndex,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1272,6 +1339,8 @@ class TagsCompanion extends UpdateCompanion<Tag> {
       if (name != null) 'name': name,
       if (color != null) 'color': color,
       if (createdAt != null) 'created_at': createdAt,
+      if (scoreBonus != null) 'score_bonus': scoreBonus,
+      if (sortIndex != null) 'sort_index': sortIndex,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1281,12 +1350,16 @@ class TagsCompanion extends UpdateCompanion<Tag> {
       Value<String>? name,
       Value<String?>? color,
       Value<int>? createdAt,
+      Value<int>? scoreBonus,
+      Value<int>? sortIndex,
       Value<int>? rowid}) {
     return TagsCompanion(
       id: id ?? this.id,
       name: name ?? this.name,
       color: color ?? this.color,
       createdAt: createdAt ?? this.createdAt,
+      scoreBonus: scoreBonus ?? this.scoreBonus,
+      sortIndex: sortIndex ?? this.sortIndex,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1306,6 +1379,12 @@ class TagsCompanion extends UpdateCompanion<Tag> {
     if (createdAt.present) {
       map['created_at'] = Variable<int>(createdAt.value);
     }
+    if (scoreBonus.present) {
+      map['score_bonus'] = Variable<int>(scoreBonus.value);
+    }
+    if (sortIndex.present) {
+      map['sort_index'] = Variable<int>(sortIndex.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1319,6 +1398,8 @@ class TagsCompanion extends UpdateCompanion<Tag> {
           ..write('name: $name, ')
           ..write('color: $color, ')
           ..write('createdAt: $createdAt, ')
+          ..write('scoreBonus: $scoreBonus, ')
+          ..write('sortIndex: $sortIndex, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1552,8 +1633,25 @@ class $ProjectsTable extends Projects with TableInfo<$ProjectsTable, Project> {
   late final GeneratedColumn<int> createdAt = GeneratedColumn<int>(
       'created_at', aliasedName, false,
       type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _scoreBonusMeta =
+      const VerificationMeta('scoreBonus');
   @override
-  List<GeneratedColumn> get $columns => [id, name, color, archived, createdAt];
+  late final GeneratedColumn<int> scoreBonus = GeneratedColumn<int>(
+      'score_bonus', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
+  static const VerificationMeta _sortIndexMeta =
+      const VerificationMeta('sortIndex');
+  @override
+  late final GeneratedColumn<int> sortIndex = GeneratedColumn<int>(
+      'sort_index', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
+  @override
+  List<GeneratedColumn> get $columns =>
+      [id, name, color, archived, createdAt, scoreBonus, sortIndex];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -1589,6 +1687,16 @@ class $ProjectsTable extends Projects with TableInfo<$ProjectsTable, Project> {
     } else if (isInserting) {
       context.missing(_createdAtMeta);
     }
+    if (data.containsKey('score_bonus')) {
+      context.handle(
+          _scoreBonusMeta,
+          scoreBonus.isAcceptableOrUnknown(
+              data['score_bonus']!, _scoreBonusMeta));
+    }
+    if (data.containsKey('sort_index')) {
+      context.handle(_sortIndexMeta,
+          sortIndex.isAcceptableOrUnknown(data['sort_index']!, _sortIndexMeta));
+    }
     return context;
   }
 
@@ -1608,6 +1716,10 @@ class $ProjectsTable extends Projects with TableInfo<$ProjectsTable, Project> {
           .read(DriftSqlType.bool, data['${effectivePrefix}archived'])!,
       createdAt: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}created_at'])!,
+      scoreBonus: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}score_bonus'])!,
+      sortIndex: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}sort_index'])!,
     );
   }
 
@@ -1623,12 +1735,20 @@ class Project extends DataClass implements Insertable<Project> {
   final String? color;
   final bool archived;
   final int createdAt;
+
+  /// Бонус пула к фокус-скору задач этого проекта (FR-3.3, v4).
+  final int scoreBonus;
+
+  /// Ручной порядок пула в списке (FR-3.4, v4).
+  final int sortIndex;
   const Project(
       {required this.id,
       required this.name,
       this.color,
       required this.archived,
-      required this.createdAt});
+      required this.createdAt,
+      required this.scoreBonus,
+      required this.sortIndex});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -1639,6 +1759,8 @@ class Project extends DataClass implements Insertable<Project> {
     }
     map['archived'] = Variable<bool>(archived);
     map['created_at'] = Variable<int>(createdAt);
+    map['score_bonus'] = Variable<int>(scoreBonus);
+    map['sort_index'] = Variable<int>(sortIndex);
     return map;
   }
 
@@ -1650,6 +1772,8 @@ class Project extends DataClass implements Insertable<Project> {
           color == null && nullToAbsent ? const Value.absent() : Value(color),
       archived: Value(archived),
       createdAt: Value(createdAt),
+      scoreBonus: Value(scoreBonus),
+      sortIndex: Value(sortIndex),
     );
   }
 
@@ -1662,6 +1786,8 @@ class Project extends DataClass implements Insertable<Project> {
       color: serializer.fromJson<String?>(json['color']),
       archived: serializer.fromJson<bool>(json['archived']),
       createdAt: serializer.fromJson<int>(json['createdAt']),
+      scoreBonus: serializer.fromJson<int>(json['scoreBonus']),
+      sortIndex: serializer.fromJson<int>(json['sortIndex']),
     );
   }
   @override
@@ -1673,6 +1799,8 @@ class Project extends DataClass implements Insertable<Project> {
       'color': serializer.toJson<String?>(color),
       'archived': serializer.toJson<bool>(archived),
       'createdAt': serializer.toJson<int>(createdAt),
+      'scoreBonus': serializer.toJson<int>(scoreBonus),
+      'sortIndex': serializer.toJson<int>(sortIndex),
     };
   }
 
@@ -1681,13 +1809,17 @@ class Project extends DataClass implements Insertable<Project> {
           String? name,
           Value<String?> color = const Value.absent(),
           bool? archived,
-          int? createdAt}) =>
+          int? createdAt,
+          int? scoreBonus,
+          int? sortIndex}) =>
       Project(
         id: id ?? this.id,
         name: name ?? this.name,
         color: color.present ? color.value : this.color,
         archived: archived ?? this.archived,
         createdAt: createdAt ?? this.createdAt,
+        scoreBonus: scoreBonus ?? this.scoreBonus,
+        sortIndex: sortIndex ?? this.sortIndex,
       );
   Project copyWithCompanion(ProjectsCompanion data) {
     return Project(
@@ -1696,6 +1828,9 @@ class Project extends DataClass implements Insertable<Project> {
       color: data.color.present ? data.color.value : this.color,
       archived: data.archived.present ? data.archived.value : this.archived,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      scoreBonus:
+          data.scoreBonus.present ? data.scoreBonus.value : this.scoreBonus,
+      sortIndex: data.sortIndex.present ? data.sortIndex.value : this.sortIndex,
     );
   }
 
@@ -1706,13 +1841,16 @@ class Project extends DataClass implements Insertable<Project> {
           ..write('name: $name, ')
           ..write('color: $color, ')
           ..write('archived: $archived, ')
-          ..write('createdAt: $createdAt')
+          ..write('createdAt: $createdAt, ')
+          ..write('scoreBonus: $scoreBonus, ')
+          ..write('sortIndex: $sortIndex')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, name, color, archived, createdAt);
+  int get hashCode =>
+      Object.hash(id, name, color, archived, createdAt, scoreBonus, sortIndex);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1721,7 +1859,9 @@ class Project extends DataClass implements Insertable<Project> {
           other.name == this.name &&
           other.color == this.color &&
           other.archived == this.archived &&
-          other.createdAt == this.createdAt);
+          other.createdAt == this.createdAt &&
+          other.scoreBonus == this.scoreBonus &&
+          other.sortIndex == this.sortIndex);
 }
 
 class ProjectsCompanion extends UpdateCompanion<Project> {
@@ -1730,6 +1870,8 @@ class ProjectsCompanion extends UpdateCompanion<Project> {
   final Value<String?> color;
   final Value<bool> archived;
   final Value<int> createdAt;
+  final Value<int> scoreBonus;
+  final Value<int> sortIndex;
   final Value<int> rowid;
   const ProjectsCompanion({
     this.id = const Value.absent(),
@@ -1737,6 +1879,8 @@ class ProjectsCompanion extends UpdateCompanion<Project> {
     this.color = const Value.absent(),
     this.archived = const Value.absent(),
     this.createdAt = const Value.absent(),
+    this.scoreBonus = const Value.absent(),
+    this.sortIndex = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   ProjectsCompanion.insert({
@@ -1745,6 +1889,8 @@ class ProjectsCompanion extends UpdateCompanion<Project> {
     this.color = const Value.absent(),
     this.archived = const Value.absent(),
     required int createdAt,
+    this.scoreBonus = const Value.absent(),
+    this.sortIndex = const Value.absent(),
     this.rowid = const Value.absent(),
   })  : id = Value(id),
         name = Value(name),
@@ -1755,6 +1901,8 @@ class ProjectsCompanion extends UpdateCompanion<Project> {
     Expression<String>? color,
     Expression<bool>? archived,
     Expression<int>? createdAt,
+    Expression<int>? scoreBonus,
+    Expression<int>? sortIndex,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1763,6 +1911,8 @@ class ProjectsCompanion extends UpdateCompanion<Project> {
       if (color != null) 'color': color,
       if (archived != null) 'archived': archived,
       if (createdAt != null) 'created_at': createdAt,
+      if (scoreBonus != null) 'score_bonus': scoreBonus,
+      if (sortIndex != null) 'sort_index': sortIndex,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1773,6 +1923,8 @@ class ProjectsCompanion extends UpdateCompanion<Project> {
       Value<String?>? color,
       Value<bool>? archived,
       Value<int>? createdAt,
+      Value<int>? scoreBonus,
+      Value<int>? sortIndex,
       Value<int>? rowid}) {
     return ProjectsCompanion(
       id: id ?? this.id,
@@ -1780,6 +1932,8 @@ class ProjectsCompanion extends UpdateCompanion<Project> {
       color: color ?? this.color,
       archived: archived ?? this.archived,
       createdAt: createdAt ?? this.createdAt,
+      scoreBonus: scoreBonus ?? this.scoreBonus,
+      sortIndex: sortIndex ?? this.sortIndex,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1802,6 +1956,12 @@ class ProjectsCompanion extends UpdateCompanion<Project> {
     if (createdAt.present) {
       map['created_at'] = Variable<int>(createdAt.value);
     }
+    if (scoreBonus.present) {
+      map['score_bonus'] = Variable<int>(scoreBonus.value);
+    }
+    if (sortIndex.present) {
+      map['sort_index'] = Variable<int>(sortIndex.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1816,6 +1976,8 @@ class ProjectsCompanion extends UpdateCompanion<Project> {
           ..write('color: $color, ')
           ..write('archived: $archived, ')
           ..write('createdAt: $createdAt, ')
+          ..write('scoreBonus: $scoreBonus, ')
+          ..write('sortIndex: $sortIndex, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -3035,6 +3197,8 @@ typedef $$TagsTableCreateCompanionBuilder = TagsCompanion Function({
   required String name,
   Value<String?> color,
   required int createdAt,
+  Value<int> scoreBonus,
+  Value<int> sortIndex,
   Value<int> rowid,
 });
 typedef $$TagsTableUpdateCompanionBuilder = TagsCompanion Function({
@@ -3042,6 +3206,8 @@ typedef $$TagsTableUpdateCompanionBuilder = TagsCompanion Function({
   Value<String> name,
   Value<String?> color,
   Value<int> createdAt,
+  Value<int> scoreBonus,
+  Value<int> sortIndex,
   Value<int> rowid,
 });
 
@@ -3064,6 +3230,12 @@ class $$TagsTableFilterComposer extends Composer<_$AppDatabase, $TagsTable> {
 
   ColumnFilters<int> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get scoreBonus => $composableBuilder(
+      column: $table.scoreBonus, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get sortIndex => $composableBuilder(
+      column: $table.sortIndex, builder: (column) => ColumnFilters(column));
 }
 
 class $$TagsTableOrderingComposer extends Composer<_$AppDatabase, $TagsTable> {
@@ -3085,6 +3257,12 @@ class $$TagsTableOrderingComposer extends Composer<_$AppDatabase, $TagsTable> {
 
   ColumnOrderings<int> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get scoreBonus => $composableBuilder(
+      column: $table.scoreBonus, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get sortIndex => $composableBuilder(
+      column: $table.sortIndex, builder: (column) => ColumnOrderings(column));
 }
 
 class $$TagsTableAnnotationComposer
@@ -3107,6 +3285,12 @@ class $$TagsTableAnnotationComposer
 
   GeneratedColumn<int> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<int> get scoreBonus => $composableBuilder(
+      column: $table.scoreBonus, builder: (column) => column);
+
+  GeneratedColumn<int> get sortIndex =>
+      $composableBuilder(column: $table.sortIndex, builder: (column) => column);
 }
 
 class $$TagsTableTableManager extends RootTableManager<
@@ -3136,6 +3320,8 @@ class $$TagsTableTableManager extends RootTableManager<
             Value<String> name = const Value.absent(),
             Value<String?> color = const Value.absent(),
             Value<int> createdAt = const Value.absent(),
+            Value<int> scoreBonus = const Value.absent(),
+            Value<int> sortIndex = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               TagsCompanion(
@@ -3143,6 +3329,8 @@ class $$TagsTableTableManager extends RootTableManager<
             name: name,
             color: color,
             createdAt: createdAt,
+            scoreBonus: scoreBonus,
+            sortIndex: sortIndex,
             rowid: rowid,
           ),
           createCompanionCallback: ({
@@ -3150,6 +3338,8 @@ class $$TagsTableTableManager extends RootTableManager<
             required String name,
             Value<String?> color = const Value.absent(),
             required int createdAt,
+            Value<int> scoreBonus = const Value.absent(),
+            Value<int> sortIndex = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               TagsCompanion.insert(
@@ -3157,6 +3347,8 @@ class $$TagsTableTableManager extends RootTableManager<
             name: name,
             color: color,
             createdAt: createdAt,
+            scoreBonus: scoreBonus,
+            sortIndex: sortIndex,
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
@@ -3311,6 +3503,8 @@ typedef $$ProjectsTableCreateCompanionBuilder = ProjectsCompanion Function({
   Value<String?> color,
   Value<bool> archived,
   required int createdAt,
+  Value<int> scoreBonus,
+  Value<int> sortIndex,
   Value<int> rowid,
 });
 typedef $$ProjectsTableUpdateCompanionBuilder = ProjectsCompanion Function({
@@ -3319,6 +3513,8 @@ typedef $$ProjectsTableUpdateCompanionBuilder = ProjectsCompanion Function({
   Value<String?> color,
   Value<bool> archived,
   Value<int> createdAt,
+  Value<int> scoreBonus,
+  Value<int> sortIndex,
   Value<int> rowid,
 });
 
@@ -3345,6 +3541,12 @@ class $$ProjectsTableFilterComposer
 
   ColumnFilters<int> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get scoreBonus => $composableBuilder(
+      column: $table.scoreBonus, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get sortIndex => $composableBuilder(
+      column: $table.sortIndex, builder: (column) => ColumnFilters(column));
 }
 
 class $$ProjectsTableOrderingComposer
@@ -3370,6 +3572,12 @@ class $$ProjectsTableOrderingComposer
 
   ColumnOrderings<int> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get scoreBonus => $composableBuilder(
+      column: $table.scoreBonus, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get sortIndex => $composableBuilder(
+      column: $table.sortIndex, builder: (column) => ColumnOrderings(column));
 }
 
 class $$ProjectsTableAnnotationComposer
@@ -3395,6 +3603,12 @@ class $$ProjectsTableAnnotationComposer
 
   GeneratedColumn<int> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<int> get scoreBonus => $composableBuilder(
+      column: $table.scoreBonus, builder: (column) => column);
+
+  GeneratedColumn<int> get sortIndex =>
+      $composableBuilder(column: $table.sortIndex, builder: (column) => column);
 }
 
 class $$ProjectsTableTableManager extends RootTableManager<
@@ -3425,6 +3639,8 @@ class $$ProjectsTableTableManager extends RootTableManager<
             Value<String?> color = const Value.absent(),
             Value<bool> archived = const Value.absent(),
             Value<int> createdAt = const Value.absent(),
+            Value<int> scoreBonus = const Value.absent(),
+            Value<int> sortIndex = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               ProjectsCompanion(
@@ -3433,6 +3649,8 @@ class $$ProjectsTableTableManager extends RootTableManager<
             color: color,
             archived: archived,
             createdAt: createdAt,
+            scoreBonus: scoreBonus,
+            sortIndex: sortIndex,
             rowid: rowid,
           ),
           createCompanionCallback: ({
@@ -3441,6 +3659,8 @@ class $$ProjectsTableTableManager extends RootTableManager<
             Value<String?> color = const Value.absent(),
             Value<bool> archived = const Value.absent(),
             required int createdAt,
+            Value<int> scoreBonus = const Value.absent(),
+            Value<int> sortIndex = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               ProjectsCompanion.insert(
@@ -3449,6 +3669,8 @@ class $$ProjectsTableTableManager extends RootTableManager<
             color: color,
             archived: archived,
             createdAt: createdAt,
+            scoreBonus: scoreBonus,
+            sortIndex: sortIndex,
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0

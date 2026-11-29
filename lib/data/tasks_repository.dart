@@ -120,18 +120,70 @@ final focusConfigProvider = Provider<FocusConfig>((ref) {
 /// Фокус-задача общего пула — вершина фокус-очереди (FR-6).
 final focusTaskProvider = Provider<TaskItem?>((ref) {
   final tasks = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
-  final queue =
-      focusQueue(tasks, DateTime.now(), cfg: ref.watch(focusConfigProvider));
+  final queue = focusQueue(withPoolBonuses(tasks, ref), DateTime.now(),
+      cfg: ref.watch(focusConfigProvider));
   return queue.isEmpty ? null : queue.first;
 });
 
-final tagsProvider = StreamProvider<List<Tag>>(
-  (ref) => ref.watch(dbProvider).select(ref.watch(dbProvider).tags).watch(),
-);
+/// Бонус пулов по задаче (FR-3.3): taskId → сумма бонусов проекта и
+/// тегов. Архивные проекты бонуса не дают.
+final poolBonusesProvider = Provider<Map<String, double>>((ref) {
+  final projects = ref.watch(projectsProvider).value ?? const <Project>[];
+  final tags = ref.watch(tagsProvider).value ?? const <Tag>[];
+  final links = ref.watch(taskTagLinksProvider).value ?? const <TaskTag>[];
+  final projBonus = {
+    for (final p in projects)
+      if (!p.archived) p.id: p.scoreBonus.toDouble(),
+  };
+  final tagBonus = {for (final t in tags) t.id: t.scoreBonus.toDouble()};
+  final byTask = <String, double>{};
+  for (final l in links) {
+    final b = tagBonus[l.tagId] ?? 0;
+    if (b != 0) byTask.update(l.taskId, (v) => v + b, ifAbsent: () => b);
+  }
+  final tasks = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
+  return {
+    for (final t in tasks)
+      t.id: (projBonus[t.projectId] ?? 0) + (byTask[t.id] ?? 0),
+  };
+});
 
-final projectsProvider = StreamProvider<List<Project>>(
-  (ref) => ref.watch(dbProvider).select(ref.watch(dbProvider).projects).watch(),
-);
+/// Задачи с проставленным бонусом пулов (FR-3.3) — вход для очередей.
+List<TaskItem> withPoolBonuses(List<TaskItem> tasks, Ref ref) {
+  final bonuses = ref.watch(poolBonusesProvider);
+  if (bonuses.values.every((b) => b == 0)) return tasks;
+  return [
+    for (final t in tasks)
+      if ((bonuses[t.id] ?? 0) != 0) t.copyWith(poolBonus: bonuses[t.id]!)
+      else t,
+  ];
+}
+
+final tagsProvider = StreamProvider<List<Tag>>((ref) {
+  final db = ref.watch(dbProvider);
+  return (db.select(db.tags)
+        ..orderBy([
+          (t) => OrderingTerm.asc(t.sortIndex),
+          (t) => OrderingTerm.asc(t.createdAt),
+        ]))
+      .watch();
+});
+
+final projectsProvider = StreamProvider<List<Project>>((ref) {
+  final db = ref.watch(dbProvider);
+  return (db.select(db.projects)
+        ..orderBy([
+          (p) => OrderingTerm.asc(p.sortIndex),
+          (p) => OrderingTerm.asc(p.createdAt),
+        ]))
+      .watch();
+});
+
+/// Все связи задача↔тег (для бонуса пулов FR-3.3 и отображения).
+final taskTagLinksProvider = StreamProvider<List<TaskTag>>((ref) {
+  final db = ref.watch(dbProvider);
+  return db.select(db.taskTags).watch();
+});
 
 /// Контекст подпула для предзаполнения быстрого ввода (FR-3).
 class PoolContext {
@@ -618,6 +670,103 @@ class TasksRepository {
     _writes.notify();
   }
 
+  /// Создание пула со страницы пулов (FR-3.4). Имя уникально в своём
+  /// виде пулов (уникальный индекс), дубликат — понятная ошибка.
+  Future<String> createProject(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) throw StateError('Имя проекта не может быть пустым');
+    final now = DateTime.now();
+    final id = await _ensureProject(trimmed, now);
+    await _log('project:$id', 'upsert', {'name': trimmed}, now);
+    _writes.notify();
+    return id;
+  }
+
+  /// Создание тега со страницы пулов (FR-3.4).
+  Future<String> createTag(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) throw StateError('Имя тега не может быть пустым');
+    final now = DateTime.now();
+    final id = await _ensureTag(trimmed, now);
+    await _log('tag:$id', 'upsert', {'name': trimmed}, now);
+    _writes.notify();
+    return id;
+  }
+
+  /// Переименование проекта (FR-3.4). Задачи не трогаются — ссылка по id.
+  Future<void> renameProject(String id, String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) throw StateError('Имя проекта не может быть пустым');
+    final now = DateTime.now();
+    await (db.update(db.projects)..where((p) => p.id.equals(id))).write(
+      ProjectsCompanion(name: Value(trimmed)),
+    );
+    await _log('project:$id', 'upsert', {'name': trimmed}, now);
+    _writes.notify();
+  }
+
+  /// Переименование тега (FR-3.4).
+  Future<void> renameTag(String id, String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) throw StateError('Имя тега не может быть пустым');
+    final now = DateTime.now();
+    await (db.update(db.tags)..where((t) => t.id.equals(id))).write(
+      TagsCompanion(name: Value(trimmed)),
+    );
+    await _log('tag:$id', 'upsert', {'name': trimmed}, now);
+    _writes.notify();
+  }
+
+  /// Бонус пула к фокус-скору его задач (FR-3.3): >0 — задачи пула
+  /// важнее, <0 — менее важны, 0 — без изменений.
+  Future<void> setProjectBonus(String id, int bonus) async {
+    await (db.update(db.projects)..where((p) => p.id.equals(id))).write(
+      ProjectsCompanion(scoreBonus: Value(bonus)),
+    );
+    await _log('project:$id', 'upsert', {'score_bonus': bonus},
+        DateTime.now());
+    _writes.notify();
+  }
+
+  /// Бонус тега к фокус-скору (FR-3.3).
+  Future<void> setTagBonus(String id, int bonus) async {
+    await (db.update(db.tags)..where((t) => t.id.equals(id))).write(
+      TagsCompanion(scoreBonus: Value(bonus)),
+    );
+    await _log('tag:$id', 'upsert', {'score_bonus': bonus}, DateTime.now());
+    _writes.notify();
+  }
+
+  /// Ручной порядок пулов на странице «Пулы» (FR-3.4): [ids] — новый
+  /// порядок; позиция в списке становится sortIndex.
+  Future<void> reorderProjects(List<String> ids) => _reorderPools(
+        ids,
+        (id, i) => (db.update(db.projects)..where((p) => p.id.equals(id)))
+            .write(ProjectsCompanion(sortIndex: Value(i))),
+        (id) => 'project:$id',
+      );
+
+  /// Ручной порядок тегов (FR-3.4).
+  Future<void> reorderTags(List<String> ids) => _reorderPools(
+        ids,
+        (id, i) => (db.update(db.tags)..where((t) => t.id.equals(id)))
+            .write(TagsCompanion(sortIndex: Value(i))),
+        (id) => 'tag:$id',
+      );
+
+  Future<void> _reorderPools(List<String> ids,
+      Future<void> Function(String id, int index) write,
+      String Function(String id) logKey) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      for (var i = 0; i < ids.length; i++) {
+        await write(ids[i], i);
+        await _log(logKey(ids[i]), 'upsert', {'sort_index': i}, now);
+      }
+    });
+    _writes.notify();
+  }
+
   /// Ручное смещение скоринга (FR-6.3): [offset] > 0 — буст, < 0 — дебуст,
   /// действует до [until] (null — снять смещение). UI получает offset из
   /// доменной функции offsetForPosition (перетаскивание в очереди) или
@@ -694,7 +843,8 @@ final poolFocusProvider = Provider.autoDispose
 final poolQueueProvider = Provider.autoDispose
     .family<List<TaskItem>, ({String? projectId, String? tagId})>((ref, key) {
   final tasks = ref.watch(poolTasksProvider(key)).value ?? const <TaskItem>[];
-  return focusQueue(tasks, DateTime.now(), cfg: ref.watch(focusConfigProvider));
+  return focusQueue(withPoolBonuses(tasks, ref), DateTime.now(),
+      cfg: ref.watch(focusConfigProvider));
 });
 
 /// Архив: скрытые выполненные/отменённые задачи (FR-9).
