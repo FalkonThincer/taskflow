@@ -6,6 +6,7 @@ import '../../data/db/database.dart';
 import '../../data/tasks_repository.dart';
 import '../../domain/models.dart';
 import '../../domain/quick_parse.dart';
+import '../../domain/recurrence.dart';
 import '../../domain/tree_rules.dart';
 import '../../ui/format.dart';
 import '../task_detail/task_detail_page.dart';
@@ -29,7 +30,8 @@ Future<bool?> showTaskEditDialog(BuildContext context,
       clipBehavior: Clip.antiAlias,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 720, maxHeight: 820),
-        child: TaskEditPage(id: id, prefill: prefill, pool: pool, parentId: parentId),
+        child: TaskEditPage(
+            id: id, prefill: prefill, pool: pool, parentId: parentId),
       ),
     ),
   );
@@ -65,6 +67,8 @@ typedef _Snapshot = ({
   String project,
   String? parentId,
   Set<String> tags,
+  RecurrenceUnit? recurrenceUnit,
+  int recurrenceInterval,
 });
 
 class _TaskEditPageState extends ConsumerState<TaskEditPage> {
@@ -72,6 +76,7 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
   final _notes = TextEditingController();
   final _projectInput = TextEditingController();
   final _childInput = TextEditingController();
+  final _recurrenceInterval = TextEditingController(text: '1');
 
   int _priority = 3;
   int _effort = 3;
@@ -79,6 +84,7 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
   DateTime? _scheduledAt;
   bool _allDay = false;
   String? _parentId;
+  RecurrenceUnit? _recurrenceUnit;
   final List<String> _tags = [];
 
   bool _loaded = false;
@@ -86,6 +92,7 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
   TextEditingController? _acProjectCtrl;
 
   bool get _isCreate => widget.id == null;
+  int get _interval => int.tryParse(_recurrenceInterval.text.trim()) ?? 0;
 
   @override
   void dispose() {
@@ -93,6 +100,7 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
     _notes.dispose();
     _projectInput.dispose();
     _childInput.dispose();
+    _recurrenceInterval.dispose();
     super.dispose();
   }
 
@@ -107,6 +115,8 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
         project: _projectInput.text,
         parentId: _parentId,
         tags: _tags.toSet(),
+        recurrenceUnit: _recurrenceUnit,
+        recurrenceInterval: _interval,
       );
 
   bool _isDirty() {
@@ -122,6 +132,8 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
         o.allDay != c.allDay ||
         o.project != c.project ||
         o.parentId != c.parentId ||
+        o.recurrenceUnit != c.recurrenceUnit ||
+        o.recurrenceInterval != c.recurrenceInterval ||
         o.tags.length != c.tags.length ||
         !o.tags.containsAll(c.tags);
   }
@@ -171,6 +183,8 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
     _scheduledAt = t.scheduledAt;
     _allDay = t.allDay;
     _parentId = t.parentId;
+    _recurrenceUnit = t.recurrenceUnit;
+    _recurrenceInterval.text = '${t.recurrenceInterval}';
     final projects = ref.read(projectsProvider).value ?? const <Project>[];
     for (final p in projects) {
       if (p.id == t.projectId) _projectInput.text = p.name;
@@ -239,9 +253,8 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
     // Редактирование существующей задачи: новое имя проекта создаём
     // заранее — updateTask работает только с id (FR-1.3).
     if (!_isCreate && projectName != null) {
-      projectId = await ref
-          .read(tasksRepositoryProvider)
-          .createProject(projectName);
+      projectId =
+          await ref.read(tasksRepositoryProvider).createProject(projectName);
       projectName = null;
     }
     try {
@@ -259,6 +272,8 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
           parentId: _parentId,
           tagNames: _tags,
           pool: widget.pool,
+          recurrenceUnit: _recurrenceUnit,
+          recurrenceInterval: _interval,
         );
         if (mounted) context.pop(true);
         return true;
@@ -274,6 +289,8 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
           allDay: _allDay,
           projectId: () => projectId,
           parentId: () => _parentId,
+          recurrenceUnit: () => _recurrenceUnit,
+          recurrenceInterval: _interval,
           updatedAt: DateTime.now(),
           version: base.version + 1,
         ),
@@ -361,12 +378,11 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
       for (final t in candidates)
         DropdownMenuItem(
             value: t.id,
-            child:
-                Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            child: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
     ];
     if (current != null && candidates.every((t) => t.id != current)) {
-      items.add(DropdownMenuItem(
-          value: current, child: const Text('(недоступна)')));
+      items.add(
+          DropdownMenuItem(value: current, child: const Text('(недоступна)')));
     }
     return items;
   }
@@ -404,6 +420,7 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
         : all.where((t) => t.parentId == widget.id).toList();
 
     final isEvent = _scheduledAt != null;
+    final canRecur = isEvent || _deadline != null || parentBound != null;
 
     return Scaffold(
       appBar: AppBar(
@@ -477,8 +494,7 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                 ],
                 SwitchListTile(
                   title: const Text('Это событие'),
-                  subtitle:
-                      const Text('Исполняется строго в конкретное время'),
+                  subtitle: const Text('Исполняется строго в конкретное время'),
                   value: isEvent,
                   onChanged: (v) async {
                     if (v) {
@@ -490,7 +506,10 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                         });
                       }
                     } else {
-                      setState(() => _scheduledAt = null);
+                      setState(() {
+                        _scheduledAt = null;
+                        if (parentBound == null) _recurrenceUnit = null;
+                      });
                     }
                   },
                 ),
@@ -529,8 +548,10 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                     trailing: _deadline != null
                         ? IconButton(
                             icon: const Icon(Icons.clear),
-                            onPressed: () =>
-                                setState(() => _deadline = null),
+                            onPressed: () => setState(() {
+                              _deadline = null;
+                              if (parentBound == null) _recurrenceUnit = null;
+                            }),
                           )
                         : null,
                   ),
@@ -545,6 +566,68 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                     onChanged: (v) => setState(() => _allDay = v ?? false),
                     dense: true,
                   ),
+                const SizedBox(height: 8),
+                Text('Повторение',
+                    style: Theme.of(context).textTheme.labelLarge),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 260,
+                      child: DropdownButtonFormField<RecurrenceUnit?>(
+                        key: ValueKey(_recurrenceUnit),
+                        initialValue: _recurrenceUnit,
+                        decoration: const InputDecoration(
+                          labelText: 'Период',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const [
+                          DropdownMenuItem(
+                              value: null, child: Text('Не повторять')),
+                          DropdownMenuItem(
+                              value: RecurrenceUnit.day, child: Text('Дни')),
+                          DropdownMenuItem(
+                              value: RecurrenceUnit.week,
+                              child: Text('Недели')),
+                          DropdownMenuItem(
+                              value: RecurrenceUnit.month,
+                              child: Text('Месяцы')),
+                          DropdownMenuItem(
+                              value: RecurrenceUnit.year, child: Text('Годы')),
+                        ],
+                        onChanged: canRecur
+                            ? (unit) => setState(() => _recurrenceUnit = unit)
+                            : null,
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: TextField(
+                        controller: _recurrenceInterval,
+                        enabled: canRecur && _recurrenceUnit != null,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Интервал',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    canRecur
+                        ? 'После выполнения появится следующий экземпляр; '
+                            'дата считается от предыдущего срока.'
+                        : 'Сначала задайте дедлайн или начало события.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
                 const Divider(),
                 // FR-4.1: проект дочерней задачи жёстко наследуется —
                 // поле недоступно.
@@ -558,15 +641,13 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                   )
                 else
                   Autocomplete<String>(
-                    initialValue:
-                        TextEditingValue(text: _projectInput.text),
+                    initialValue: TextEditingValue(text: _projectInput.text),
                     optionsBuilder: (v) {
                       final q = v.text.trim().toLowerCase();
                       if (q.isEmpty) return const <String>[];
                       return [
                         for (final p in projects)
-                          if (!p.archived &&
-                              p.name.toLowerCase().startsWith(q))
+                          if (!p.archived && p.name.toLowerCase().startsWith(q))
                             p.name,
                       ];
                     },
@@ -594,8 +675,8 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String?>(
                   initialValue: _parentId,
-                  decoration: const InputDecoration(
-                      labelText: 'Родительская задача'),
+                  decoration:
+                      const InputDecoration(labelText: 'Родительская задача'),
                   items: _items(parentCandidates, _parentId),
                   onChanged: (v) => setState(() => _parentId = v),
                 ),
@@ -624,13 +705,11 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                     ];
                   },
                   onSelected: (name) => setState(() => _tags.add(name)),
-                  fieldViewBuilder:
-                      (fctx, controller, focusNode, onSubmitted) {
+                  fieldViewBuilder: (fctx, controller, focusNode, onSubmitted) {
                     return TextField(
                       controller: controller,
                       focusNode: focusNode,
-                      decoration:
-                          const InputDecoration(hintText: 'Новый тег'),
+                      decoration: const InputDecoration(hintText: 'Новый тег'),
                       onSubmitted: (value) {
                         final name = value.trim();
                         if (name.isNotEmpty && !_tags.contains(name)) {
@@ -643,10 +722,7 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                 ),
                 if (!_isCreate) ...[
                   const Divider(),
-                  Text(
-                      isEvent
-                          ? 'Подготовительные задачи'
-                          : 'Дочерние задачи',
+                  Text(isEvent ? 'Подготовительные задачи' : 'Дочерние задачи',
                       style: Theme.of(context).textTheme.labelLarge),
                   if (isEvent)
                     const Padding(
@@ -661,8 +737,7 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                   for (final c in children)
                     ListTile(
                       dense: true,
-                      leading:
-                          const Icon(Icons.subdirectory_arrow_right),
+                      leading: const Icon(Icons.subdirectory_arrow_right),
                       title: Text(c.title),
                       onTap: () => showTaskDialog(context, c.id),
                     ),
@@ -690,8 +765,8 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
                       IconButton(
                         icon: const Icon(Icons.tune),
                         tooltip: 'Подзадача с параметрами',
-                        onPressed: () => showTaskEditDialog(context,
-                            parentId: widget.id),
+                        onPressed: () =>
+                            showTaskEditDialog(context, parentId: widget.id),
                       ),
                     ],
                   ),

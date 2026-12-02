@@ -1,5 +1,7 @@
 // Доменные модели (DTO). Не зависят от Flutter и БД.
 
+import 'recurrence.dart';
+
 enum TaskStatus { active, done, cancelled }
 
 class TaskItem {
@@ -46,6 +48,10 @@ class TaskItem {
   /// событие — на весь день (хранится 00:00).
   final bool allDay;
 
+  /// FR-12: правило повторения. NULL — разовая задача.
+  final RecurrenceUnit? recurrenceUnit;
+  final int recurrenceInterval;
+
   const TaskItem({
     required this.id,
     required this.title,
@@ -71,9 +77,12 @@ class TaskItem {
     this.version = 1,
     this.poolBonus = 0,
     this.allDay = false,
+    this.recurrenceUnit,
+    this.recurrenceInterval = 1,
   });
 
   bool get isEvent => scheduledAt != null;
+  bool get isRecurring => recurrenceUnit != null;
 
   /// Буст (FR-6.3): поднять задачу в очереди на [offset] до [until].
   TaskItem applyBoost(double offset, DateTime until) => copyWith(
@@ -112,6 +121,8 @@ class TaskItem {
     int? version,
     double? poolBonus,
     bool? allDay,
+    RecurrenceUnit? Function()? recurrenceUnit,
+    int? recurrenceInterval,
   }) {
     return TaskItem(
       id: id,
@@ -131,15 +142,17 @@ class TaskItem {
       boostedAt: boostedAt != null ? boostedAt() : this.boostedAt,
       snoozedUntil: snoozedUntil != null ? snoozedUntil() : this.snoozedUntil,
       scoreOffset: scoreOffset ?? this.scoreOffset,
-      scoreOffsetUntil: scoreOffsetUntil != null
-          ? scoreOffsetUntil()
-          : this.scoreOffsetUntil,
+      scoreOffsetUntil:
+          scoreOffsetUntil != null ? scoreOffsetUntil() : this.scoreOffsetUntil,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       completedAt: completedAt != null ? completedAt() : this.completedAt,
       version: version ?? this.version,
       poolBonus: poolBonus ?? this.poolBonus,
       allDay: allDay ?? this.allDay,
+      recurrenceUnit:
+          recurrenceUnit != null ? recurrenceUnit() : this.recurrenceUnit,
+      recurrenceInterval: recurrenceInterval ?? this.recurrenceInterval,
     );
   }
 }

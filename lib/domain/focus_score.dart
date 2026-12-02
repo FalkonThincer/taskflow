@@ -65,19 +65,22 @@ bool inEventWindow(TaskItem t, DateTime now, FocusConfig cfg) {
   return !now.isBefore(start.subtract(cfg.eventBoostWindow));
 }
 
-/// Базовый скоринг задачи без ярусных надбавок и ручного смещения
-/// (события обрабатываются компаратором очереди, см. [focusQueue]).
-/// FR-5.1: у события нет приоритета и трудоёмкости — скоринг события
-/// вне его окна определяется только возрастным бонусом, а среди событий
-/// порядок задаёт время начала (см. [_compare]).
-double scoreOf(TaskItem t, DateTime now,
+/// Основной скоринг без возрастного бонуса и внешних добавок.
+/// FR-6: именно он сравнивается до точного дедлайна, чтобы возраст задачи
+/// не мог поставить более поздний дедлайн выше при прочих равных.
+double baseScoreOf(TaskItem t, DateTime now,
     [FocusConfig cfg = const FocusConfig()]) {
-  if (t.isEvent) return ageBonus(t.createdAt, now, cfg);
+  if (t.isEvent) return 0;
   return cfg.priorityWeight * t.priority +
-      cfg.urgencyWeight * urgency(t.deadline, now) +
-      ageBonus(t.createdAt, now, cfg) -
+      cfg.urgencyWeight * urgency(t.deadline, now) -
       cfg.effortPenaltyPerPoint * t.effort;
 }
+
+/// Полный скоринг задачи, включая возрастной бонус. Используется после
+/// сравнения основного скоринга и точного дедлайна.
+double scoreOf(TaskItem t, DateTime now,
+        [FocusConfig cfg = const FocusConfig()]) =>
+    baseScoreOf(t, now, cfg) + ageBonus(t.createdAt, now, cfg);
 
 /// Активное ручное смещение (FR-6.3): 0, если не задано или истекло.
 double effectiveScoreOffset(TaskItem t, DateTime now) =>
@@ -85,7 +88,13 @@ double effectiveScoreOffset(TaskItem t, DateTime now) =>
         ? t.scoreOffset
         : 0;
 
-/// Итоговый скоринг с учётом бонуса пулов (FR-3.3) и ручного смещения.
+/// Первичный скоринг очереди: без возрастного бонуса, но с бонусом пулов
+/// и ручным смещением. При равенстве сравнивается точный дедлайн.
+double primaryScore(TaskItem t, DateTime now,
+        [FocusConfig cfg = const FocusConfig()]) =>
+    baseScoreOf(t, now, cfg) + t.poolBonus + effectiveScoreOffset(t, now);
+
+/// Итоговый скоринг с возрастным бонусом, бонусом пулов и смещением.
 double effectiveScore(TaskItem t, DateTime now,
         [FocusConfig cfg = const FocusConfig()]) =>
     scoreOf(t, now, cfg) + t.poolBonus + effectiveScoreOffset(t, now);
@@ -113,7 +122,8 @@ double offsetForPosition({
 
 /// Фокус-очередь (FR-6, FR-6.3). Порядок:
 /// 1. Ярус наступивших событий — по времени начала (раньше = выше).
-/// 2. Обычная очередь — effectiveScore DESC, createdAt ASC (FIFO), id ASC.
+/// 2. Обычная очередь — primaryScore DESC, точный deadline ASC (NULL
+/// последним), effectiveScore DESC, createdAt ASC (FIFO), id ASC.
 List<TaskItem> focusQueue(
   List<TaskItem> tasks,
   DateTime now, {
@@ -139,8 +149,25 @@ int _compare(TaskItem a, TaskItem b, DateTime now, FocusConfig cfg) {
     final s = a.scheduledAt!.compareTo(b.scheduledAt!);
     if (s != 0) return s;
   }
-  final c = effectiveScore(b, now, cfg).compareTo(effectiveScore(a, now, cfg));
-  if (c != 0) return c;
+  // FR-6: сначала основной скоринг без возраста. Точный дедлайн —
+  // следующий критерий, поэтому старая задача с поздним дедлайном не
+  // обгоняет более срочную при прочих равных.
+  final primary =
+      primaryScore(b, now, cfg).compareTo(primaryScore(a, now, cfg));
+  if (primary != 0) return primary;
+
+  final ad = a.deadline;
+  final bd = b.deadline;
+  if (ad != null || bd != null) {
+    if (ad == null) return 1;
+    if (bd == null) return -1;
+    final byDeadline = ad.compareTo(bd);
+    if (byDeadline != 0) return byDeadline;
+  }
+
+  final total =
+      effectiveScore(b, now, cfg).compareTo(effectiveScore(a, now, cfg));
+  if (total != 0) return total;
   return _fifo(a, b);
 }
 

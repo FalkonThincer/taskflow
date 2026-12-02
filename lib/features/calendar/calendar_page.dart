@@ -31,6 +31,29 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     CalendarFormat.twoWeeks: '2 недели',
     CalendarFormat.week: 'Неделя',
   };
+  static const _calendarStyle = CalendarStyle();
+
+  /// Стандартная ячейка table_calendar + desktop-жест правой кнопкой.
+  /// Стили берутся из того же CalendarStyle, поэтому оформление календаря
+  /// не меняется; первичный тап по-прежнему обрабатывает сам TableCalendar.
+  Widget _dayCell(
+    DateTime day,
+    Decoration decoration,
+    TextStyle textStyle,
+  ) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTap: () => _createEvent(day),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 250),
+        margin: _calendarStyle.cellMargin,
+        padding: _calendarStyle.cellPadding,
+        decoration: decoration,
+        alignment: _calendarStyle.cellAlignment,
+        child: Text('${day.day}', style: textStyle),
+      ),
+    );
+  }
 
   CalendarFormat _format = CalendarFormat.month;
   DateTime _focusedDay = DateTime.now();
@@ -39,8 +62,8 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
   void _shiftFormat(int delta) {
     final i = _formatOrder.indexOf(_format);
     final next = (i + delta) % _formatOrder.length;
-    setState(() =>
-        _format = _formatOrder[(next + _formatOrder.length) % _formatOrder.length]);
+    setState(() => _format =
+        _formatOrder[(next + _formatOrder.length) % _formatOrder.length]);
   }
 
   @override
@@ -90,6 +113,38 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
             locale: 'ru_RU',
             calendarFormat: _format,
             availableCalendarFormats: _formatNames,
+            calendarStyle: _calendarStyle,
+            calendarBuilders: CalendarBuilders<TaskItem>(
+              selectedBuilder: (_, day, __) => _dayCell(
+                  day,
+                  _calendarStyle.selectedDecoration,
+                  _calendarStyle.selectedTextStyle),
+              todayBuilder: (_, day, __) => _dayCell(
+                  day,
+                  _calendarStyle.todayDecoration,
+                  _calendarStyle.todayTextStyle),
+              outsideBuilder: (_, day, __) => _dayCell(
+                  day,
+                  _calendarStyle.outsideDecoration,
+                  _calendarStyle.outsideTextStyle),
+              disabledBuilder: (_, day, __) => _dayCell(
+                  day,
+                  _calendarStyle.disabledDecoration,
+                  _calendarStyle.disabledTextStyle),
+              defaultBuilder: (_, day, __) {
+                final weekend = day.weekday == DateTime.saturday ||
+                    day.weekday == DateTime.sunday;
+                return _dayCell(
+                  day,
+                  weekend
+                      ? _calendarStyle.weekendDecoration
+                      : _calendarStyle.defaultDecoration,
+                  weekend
+                      ? _calendarStyle.weekendTextStyle
+                      : _calendarStyle.defaultTextStyle,
+                );
+              },
+            ),
             headerStyle: const HeaderStyle(formatButtonVisible: false),
             onFormatChanged: (f) => setState(() => _format = f),
             selectedDayPredicate: (d) => isSameDay(d, _selectedDay),

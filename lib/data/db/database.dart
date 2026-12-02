@@ -15,7 +15,9 @@ const kWorkingFileName = 'taskflow.work.sqlite';
 /// Открытие БД: [filePath] == null — файл по умолчанию в documents
 /// через drift_flutter; иначе — конкретный файл (рабочая копия).
 QueryExecutor _openDatabase(String? filePath) {
-  if (filePath == null || filePath.isEmpty) return driftDatabase(name: 'taskflow');
+  if (filePath == null || filePath.isEmpty) {
+    return driftDatabase(name: 'taskflow');
+  }
   return NativeDatabase.createInBackground(File(filePath));
 }
 
@@ -36,7 +38,8 @@ class Tasks extends Table {
   IntColumn get snoozedCount => integer().withDefault(const Constant(0))();
   IntColumn get boostUntil => integer().nullable()();
   IntColumn get boostedAt => integer().nullable()();
-  IntColumn get snoozedUntil => integer().nullable()(); // v2: «отложить до» (legacy с v3)
+  IntColumn get snoozedUntil =>
+      integer().nullable()(); // v2: «отложить до» (legacy с v3)
   RealColumn get scoreOffset =>
       real().withDefault(const Constant(0))(); // v3: ручной буст/дебуст
   IntColumn get scoreOffsetUntil => integer().nullable()(); // v3: срок offset
@@ -49,6 +52,12 @@ class Tasks extends Table {
   /// FR-5.2 (v5): «дата без времени». Для дедлайна — «до конца дня»
   /// (в БД 23:59), для события — событие на весь день (в БД 00:00).
   BoolColumn get allDay => boolean().withDefault(const Constant(false))();
+
+  /// FR-12 (v6): повторение от предыдущего дедлайна/начала события.
+  /// NULL — разовая задача; interval ≥ 1.
+  TextColumn get recurrenceUnit => text().nullable()();
+  IntColumn get recurrenceInterval =>
+      integer().withDefault(const Constant(1))();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -130,7 +139,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -156,6 +165,11 @@ class AppDatabase extends _$AppDatabase {
           // v4 → v5 (FR-5.2): «дата без времени» — all_day у задач.
           if (from < 5) {
             await migrator.addColumn(tasks, tasks.allDay);
+          }
+          // v5 → v6 (FR-12): правило повторения задачи/события.
+          if (from < 6) {
+            await migrator.addColumn(tasks, tasks.recurrenceUnit);
+            await migrator.addColumn(tasks, tasks.recurrenceInterval);
           }
         },
       );

@@ -10,8 +10,23 @@ import 'package:uuid/uuid.dart';
 import '../domain/focus_score.dart';
 import '../domain/models.dart';
 import '../domain/quick_parse.dart';
+import '../domain/recurrence.dart';
 import '../domain/tree_rules.dart';
 import 'db/database.dart';
+
+void _validateRecurrence(
+  RecurrenceUnit? unit,
+  int interval,
+  DateTime? anchor,
+) {
+  if (unit == null) return;
+  if (interval < 1) {
+    throw StateError('Интервал повторения должен быть не меньше 1');
+  }
+  if (anchor == null) {
+    throw StateError('Для повторения задайте дедлайн или начало события');
+  }
+}
 
 /// Шина локальных записей: watcher синхронизации (FR-10) подписывается
 /// на неё, чтобы не принимать собственные записи за внешнюю замену файла.
@@ -24,7 +39,8 @@ final localWriteBusProvider = Provider<LocalWriteBus>((ref) => LocalWriteBus());
 
 /// Инициализируется в main() через override (SharedPreferences — async).
 final sharedPrefsProvider = Provider<SharedPreferences>(
-  (ref) => throw UnimplementedError('sharedPrefsProvider: задайте override в main()'),
+  (ref) => throw UnimplementedError(
+      'sharedPrefsProvider: задайте override в main()'),
 );
 
 /// Папка данных (FR-10): null = папка документов по умолчанию.
@@ -36,7 +52,8 @@ final dbDirProvider = Provider<String?>((ref) {
 
 /// Каталог документов приложения; задаётся override в main().
 final docsDirProvider = Provider<Directory>(
-  (ref) => throw UnimplementedError('docsDirProvider: задайте override в main()'),
+  (ref) =>
+      throw UnimplementedError('docsDirProvider: задайте override в main()'),
 );
 
 /// Путь рабочей копии БД (FR-10.1): при заданной общей папке приложение
@@ -50,8 +67,9 @@ final dbProvider = Provider<AppDatabase>((ref) {
   // Без общей папки — файл по умолчанию в documents (он же и есть общий).
   // С общей папкой — открываем только рабочую копию; синхронизацией
   // занимается DbSyncService (FR-10.1).
-  final db =
-      custom == null ? AppDatabase() : AppDatabase(ref.watch(workingDbPathProvider));
+  final db = custom == null
+      ? AppDatabase()
+      : AppDatabase(ref.watch(workingDbPathProvider));
   ref.onDispose(() {
     // close() может вызываться повторно (например, при восстановлении
     // из бэкапа БД уже закрыта вручную) — это безопасно.
@@ -61,7 +79,8 @@ final dbProvider = Provider<AppDatabase>((ref) {
 });
 
 final tasksRepositoryProvider = Provider<TasksRepository>(
-  (ref) => TasksRepository(ref.watch(dbProvider), ref.watch(localWriteBusProvider)),
+  (ref) =>
+      TasksRepository(ref.watch(dbProvider), ref.watch(localWriteBusProvider)),
 );
 
 final activeTasksProvider = StreamProvider<List<TaskItem>>(
@@ -115,8 +134,8 @@ final focusConfigProvider = Provider<FocusConfig>((ref) {
     urgencyWeight: d('focus_urgency_weight', 25),
     effortPenaltyPerPoint: d('focus_effort_penalty', 1),
     // FR-5.1: событие выходит в фокус одновременно с напоминанием о нём.
-    eventBoostWindow: Duration(
-        minutes: int.tryParse(s['event_reminder_min'] ?? '') ?? 15),
+    eventBoostWindow:
+        Duration(minutes: int.tryParse(s['event_reminder_min'] ?? '') ?? 15),
   );
 });
 
@@ -157,8 +176,10 @@ List<TaskItem> withPoolBonuses(List<TaskItem> tasks, Ref ref) {
   if (bonuses.values.every((b) => b == 0)) return tasks;
   return [
     for (final t in tasks)
-      if ((bonuses[t.id] ?? 0) != 0) t.copyWith(poolBonus: bonuses[t.id]!)
-      else t,
+      if ((bonuses[t.id] ?? 0) != 0)
+        t.copyWith(poolBonus: bonuses[t.id]!)
+      else
+        t,
   ];
 }
 
@@ -227,6 +248,10 @@ class TasksRepository {
         completedAt: _fromMs(row.completedAt),
         version: row.version,
         allDay: row.allDay,
+        recurrenceUnit: row.recurrenceUnit == null
+            ? null
+            : RecurrenceUnit.values.byName(row.recurrenceUnit!),
+        recurrenceInterval: row.recurrenceInterval,
       );
 
   static DateTime? _fromMs(int? ms) =>
@@ -323,10 +348,24 @@ class TasksRepository {
     String? parentId,
     List<String> tagNames = const [],
     PoolContext? pool,
+    RecurrenceUnit? recurrenceUnit,
+    int recurrenceInterval = 1,
   }) async {
     final now = DateTime.now();
     if (title.trim().isEmpty) {
       throw ArgumentError('Название задачи пустое');
+    }
+    if (recurrenceUnit != null) {
+      var anchor = scheduledAt ?? deadline;
+      if (anchor == null && parentId != null) {
+        final parent = await (db.select(db.tasks)
+              ..where((t) => t.id.equals(parentId)))
+            .getSingleOrNull();
+        if (parent != null) {
+          anchor = _fromMs(parent.scheduledAt ?? parent.deadline);
+        }
+      }
+      _validateRecurrence(recurrenceUnit, recurrenceInterval, anchor);
     }
     final id = _uuid.v4();
     await db.transaction(() async {
@@ -343,13 +382,14 @@ class TasksRepository {
             priority: Value(priority),
             effort: Value(effort),
             deadline: Value(deadline != null ? _ms(deadline) : null),
-            scheduledAt:
-                Value(scheduledAt != null ? _ms(scheduledAt) : null),
+            scheduledAt: Value(scheduledAt != null ? _ms(scheduledAt) : null),
             allDay: Value(allDay),
             projectId: Value(effectiveProjectId),
             parentId: Value(parentId),
             createdAt: Value(_ms(now)),
             updatedAt: Value(_ms(now)),
+            recurrenceUnit: Value(recurrenceUnit?.name),
+            recurrenceInterval: Value(recurrenceInterval),
           ));
 
       final tagIds = <String>{
@@ -438,6 +478,11 @@ class TasksRepository {
     if (effective.scheduledAt != null) {
       effective = effective.copyWith(deadline: () => null);
     }
+    _validateRecurrence(
+      effective.recurrenceUnit,
+      effective.recurrenceInterval,
+      effective.scheduledAt ?? effective.deadline,
+    );
 
     await db.transaction(() async {
       await (db.update(db.tasks)..where((x) => x.id.equals(effective.id)))
@@ -446,16 +491,18 @@ class TasksRepository {
         notes: Value(effective.notes),
         priority: Value(effective.priority),
         effort: Value(effective.effort),
-        deadline: Value(
-            effective.deadline != null ? _ms(effective.deadline!) : null),
-        scheduledAt: Value(effective.scheduledAt != null
-            ? _ms(effective.scheduledAt!)
-            : null),
+        deadline:
+            Value(effective.deadline != null ? _ms(effective.deadline!) : null),
+        scheduledAt: Value(
+            effective.scheduledAt != null ? _ms(effective.scheduledAt!) : null),
+        durationMin: Value(effective.durationMin),
         allDay: Value(effective.allDay),
         parentId: Value(effective.parentId),
         prepForId: const Value(null), // legacy-поле больше не используется
         projectId: Value(effective.projectId),
         updatedAt: Value(_ms(now)),
+        recurrenceUnit: Value(effective.recurrenceUnit?.name),
+        recurrenceInterval: Value(effective.recurrenceInterval),
       ));
 
       // Теги: полная замена, если передан список; при создании дочерней
@@ -493,10 +540,10 @@ class TasksRepository {
             changed = true;
           }
         }
-        final newProject = (effective.projectId != null &&
-                d.projectId != effective.projectId)
-            ? effective.projectId
-            : d.projectId;
+        final newProject =
+            (effective.projectId != null && d.projectId != effective.projectId)
+                ? effective.projectId
+                : d.projectId;
         if (newProject != d.projectId) changed = true;
         if (!changed) continue;
         await (db.update(db.tasks)..where((x) => x.id.equals(d.id))).write(
@@ -515,36 +562,48 @@ class TasksRepository {
   /// Закрытие задачи с проверкой инварианта дерева (FR-4).
   /// Бросает [StateError], если есть активные потомки, — UI показывает
   /// диалог выбора (каскад/отвязка, см. close_parent_dialog).
+  /// Для повторяющейся задачи следующий экземпляр создаётся в той же
+  /// транзакции (FR-12). Повторное закрытие уже скрытой задачи — no-op.
   Future<void> completeTask(String id) async {
-    final all = await _allTasks();
-    if (!canClose(id, all)) {
-      final blockers = activeDescendants(id, all);
-      throw StateError(
-          'Задача имеет активных потомков: ${blockers.map((t) => t.title).join(', ')}');
-    }
     final now = DateTime.now();
-    await (db.update(db.tasks)..where((t) => t.id.equals(id))).write(
-      TasksCompanion(
-        status: const Value('done'),
-        completedAt: Value(_ms(now)),
-        updatedAt: Value(_ms(now)),
-      ),
-    );
-    await _log(id, 'upsert', null, now);
+    await db.transaction(() async {
+      final all = await _allTasks();
+      final current = all.where((t) => t.id == id).firstOrNull;
+      if (current == null || current.status != TaskStatus.active) return;
+      if (!canClose(id, all)) {
+        final blockers = activeDescendants(id, all);
+        throw StateError(
+            'Задача имеет активных потомков: ${blockers.map((t) => t.title).join(', ')}');
+      }
+      await (db.update(db.tasks)..where((t) => t.id.equals(id))).write(
+        TasksCompanion(
+          status: const Value('done'),
+          completedAt: Value(_ms(now)),
+          updatedAt: Value(_ms(now)),
+        ),
+      );
+      await _log(id, 'upsert', null, now);
+      await _spawnRecurrences(all, {id}, const {}, now);
+    });
     _writes.notify();
   }
 
   /// Применение плана закрытия родителя (FR-4): каскад + отвязка,
-  /// одной атомарной транзакцией.
+  /// одной атомарной транзакции. Повторения создаются только для активных
+  /// закрываемых задач; отвязанные поддеревья в новую серию не попадают.
   Future<void> completeWithPlan(String parentId, CloseParentPlan plan) async {
-    final all = await _allTasks();
-    final error = plan.validate(parentId, all);
-    if (error != null) throw StateError(error);
-
     final now = DateTime.now();
     await db.transaction(() async {
+      final all = await _allTasks();
+      final byId = {for (final t in all) t.id: t};
+      if (byId[parentId]?.status != TaskStatus.active) return;
+      final error = plan.validate(parentId, all);
+      if (error != null) throw StateError(error);
+
       final closeIds = plan.allCloseTargets(all)..add(parentId);
-      for (final id in closeIds) {
+      final activeCloseIds =
+          closeIds.where((id) => byId[id]?.status == TaskStatus.active).toSet();
+      for (final id in activeCloseIds) {
         await (db.update(db.tasks)..where((t) => t.id.equals(id))).write(
           TasksCompanion(
             status: const Value('done'),
@@ -563,8 +622,122 @@ class TasksRepository {
         );
         await _log(id, 'upsert', null, now);
       }
+      await _spawnRecurrences(all, activeCloseIds, plan.detachIds, now);
     });
     _writes.notify();
+  }
+
+  /// FR-12: создаёт следующий экземпляр каждой независимой серии.
+  /// Если повторяющийся родитель закрыт каскадно, его повторяющиеся потомки
+  /// копируются вместе с его деревом и отдельно второй раз не создаются.
+  Future<void> _spawnRecurrences(
+    List<TaskItem> all,
+    Set<String> closedIds,
+    Set<String> detachIds,
+    DateTime now,
+  ) async {
+    final byId = {for (final t in all) t.id: t};
+    final excluded = <String>{};
+    for (final id in detachIds) {
+      excluded.add(id);
+      excluded.addAll(descendantsOf(id, all).map((t) => t.id));
+    }
+
+    bool hasClosedRecurringAncestor(TaskItem task) {
+      var parentId = task.parentId;
+      while (parentId != null) {
+        final parent = byId[parentId];
+        if (parent == null) return false;
+        if (closedIds.contains(parent.id) && parent.isRecurring) return true;
+        parentId = parent.parentId;
+      }
+      return false;
+    }
+
+    final roots = all.where((t) =>
+        closedIds.contains(t.id) &&
+        t.status == TaskStatus.active &&
+        t.isRecurring &&
+        !excluded.contains(t.id) &&
+        !hasClosedRecurringAncestor(t));
+    for (final root in roots) {
+      await _cloneNextInstance(root, all, closedIds, excluded, now);
+    }
+  }
+
+  /// Копирует серию и её поддерево. Все даты сдвигаются на один delta,
+  /// поэтому подготовительные задачи сохраняют относительные сроки.
+  Future<void> _cloneNextInstance(
+    TaskItem root,
+    List<TaskItem> all,
+    Set<String> closedIds,
+    Set<String> excluded,
+    DateTime now,
+  ) async {
+    final unit = root.recurrenceUnit!;
+    final anchor = root.scheduledAt ?? root.deadline;
+    _validateRecurrence(unit, root.recurrenceInterval, anchor);
+    final nextAnchor =
+        nextRecurrenceDate(anchor!, unit, root.recurrenceInterval);
+    final delta = nextAnchor.difference(anchor);
+    final nodes = [
+      root,
+      ...descendantsOf(root.id, all).where((t) => !excluded.contains(t.id)),
+    ];
+    final newIds = {for (final old in nodes) old.id: _uuid.v4()};
+    DateTime? shifted(DateTime? value) => value?.add(delta);
+
+    for (final old in nodes) {
+      final newId = newIds[old.id]!;
+      final newParentId = newIds[old.parentId] ??
+          (identical(old, root) && !closedIds.contains(old.parentId)
+              ? old.parentId
+              : null);
+      final timestamp = now.add(Duration(milliseconds: nodes.indexOf(old)));
+      await db.into(db.tasks).insert(TasksCompanion(
+            id: Value(newId),
+            title: Value(old.title),
+            notes: Value(old.notes),
+            status: const Value('active'),
+            priority: Value(old.priority),
+            effort: Value(old.effort),
+            deadline: Value(shifted(old.deadline) == null
+                ? null
+                : _ms(shifted(old.deadline)!)),
+            scheduledAt: Value(shifted(old.scheduledAt) == null
+                ? null
+                : _ms(shifted(old.scheduledAt)!)),
+            durationMin: Value(old.durationMin),
+            parentId: Value(newParentId),
+            prepForId: const Value(null),
+            projectId: Value(old.projectId),
+            allDay: Value(old.allDay),
+            recurrenceUnit: Value(old.recurrenceUnit?.name),
+            recurrenceInterval: Value(old.recurrenceInterval),
+            createdAt: Value(_ms(timestamp)),
+            updatedAt: Value(_ms(timestamp)),
+          ));
+
+      final oldTags = await (db.select(db.taskTags)
+            ..where((link) => link.taskId.equals(old.id)))
+          .get();
+      for (final link in oldTags) {
+        await db.into(db.taskTags).insert(
+            TaskTagsCompanion(taskId: Value(newId), tagId: Value(link.tagId)));
+      }
+      final oldReminders = await (db.select(db.reminders)
+            ..where((reminder) => reminder.taskId.equals(old.id)))
+          .get();
+      for (final reminder in oldReminders) {
+        await db.into(db.reminders).insert(RemindersCompanion(
+              id: Value(_uuid.v4()),
+              taskId: Value(newId),
+              offsetMin: Value(reminder.offsetMin),
+              kind: Value(reminder.kind),
+            ));
+      }
+      await _log(newId, 'upsert', null, timestamp);
+    }
   }
 
   /// Окончательное удаление (FR-9): потомки отвязываются в общий пул,
@@ -607,8 +780,7 @@ class TasksRepository {
   /// Автоочистка архива (FR-9): окончательно удалить задачи,
   /// завершённые раньше N дней назад.
   Future<void> purgeArchived(int olderThanDays) async {
-    final cutoff =
-        _ms(DateTime.now().subtract(Duration(days: olderThanDays)));
+    final cutoff = _ms(DateTime.now().subtract(Duration(days: olderThanDays)));
     final rows = await (db.select(db.tasks)
           ..where((t) =>
               t.status.equals('active').not() &
@@ -691,7 +863,8 @@ class TasksRepository {
     final now = DateTime.now();
     await db.transaction(() async {
       await (db.update(db.tasks)..where((t) => t.projectId.equals(id))).write(
-        TasksCompanion(projectId: const Value(null), updatedAt: Value(_ms(now))),
+        TasksCompanion(
+            projectId: const Value(null), updatedAt: Value(_ms(now))),
       );
       await (db.delete(db.projects)..where((p) => p.id.equals(id))).go();
       await _log('project:$id', 'delete', null, now);
@@ -763,8 +936,7 @@ class TasksRepository {
     await (db.update(db.projects)..where((p) => p.id.equals(id))).write(
       ProjectsCompanion(scoreBonus: Value(bonus)),
     );
-    await _log('project:$id', 'upsert', {'score_bonus': bonus},
-        DateTime.now());
+    await _log('project:$id', 'upsert', {'score_bonus': bonus}, DateTime.now());
     _writes.notify();
   }
 
@@ -794,7 +966,8 @@ class TasksRepository {
         (id) => 'tag:$id',
       );
 
-  Future<void> _reorderPools(List<String> ids,
+  Future<void> _reorderPools(
+      List<String> ids,
       Future<void> Function(String id, int index) write,
       String Function(String id) logKey) async {
     final now = DateTime.now();
@@ -828,9 +1001,9 @@ class TasksRepository {
   // --- internals ---------------------------------------------------------
 
   Future<String> _ensureTag(String name, DateTime now) async {
-    final existing =
-        await (db.select(db.tags)..where((t) => t.name.equals(name)))
-            .getSingleOrNull();
+    final existing = await (db.select(db.tags)
+          ..where((t) => t.name.equals(name)))
+        .getSingleOrNull();
     if (existing != null) return existing.id;
     final id = _uuid.v4();
     await db.into(db.tags).insert(TagsCompanion(
@@ -839,9 +1012,9 @@ class TasksRepository {
   }
 
   Future<String> _ensureProject(String name, DateTime now) async {
-    final existing =
-        await (db.select(db.projects)..where((p) => p.name.equals(name)))
-            .getSingleOrNull();
+    final existing = await (db.select(db.projects)
+          ..where((p) => p.name.equals(name)))
+        .getSingleOrNull();
     if (existing != null) return existing.id;
     final id = _uuid.v4();
     await db.into(db.projects).insert(ProjectsCompanion(

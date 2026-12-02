@@ -112,6 +112,41 @@ void main() {
       expect(scoreOf(a, now), scoreOf(b, now));
     });
 
+    test('FR-6: при равном основном скоринге ранний дедлайн выше возраста', () {
+      final laterDeadline = task('later-deadline',
+          deadline: now.add(const Duration(hours: 10)),
+          createdAt: DateTime(2026, 1, 1));
+      final earlierDeadline = task('earlier-deadline',
+          deadline: now.add(const Duration(hours: 5)),
+          createdAt: DateTime(2026, 11, 1));
+      expect(
+          primaryScore(laterDeadline, now), primaryScore(earlierDeadline, now));
+      expect(effectiveScore(laterDeadline, now),
+          greaterThan(effectiveScore(earlierDeadline, now)));
+      final queue = focusQueue([earlierDeadline, laterDeadline], now);
+      expect(queue.first.id, 'earlier-deadline');
+    });
+
+    test('FR-6: ручное смещение может переставить задачи с разными дедлайнами',
+        () {
+      final earlier =
+          task('earlier', deadline: now.add(const Duration(hours: 5)));
+      final later = task('later', deadline: now.add(const Duration(hours: 10)))
+          .applyBoost(1, now.add(const Duration(hours: 1)));
+      final queue = focusQueue([earlier, later], now);
+      expect(queue.first.id, 'later');
+    });
+
+    test('FR-6: одинаковый дедлайн — возрастной бонус и FIFO', () {
+      final deadline = now.add(const Duration(hours: 5));
+      final older =
+          task('older', deadline: deadline, createdAt: DateTime(2026, 1, 1));
+      final newer =
+          task('newer', deadline: deadline, createdAt: DateTime(2026, 11, 1));
+      final queue = focusQueue([newer, older], now);
+      expect(queue.first.id, 'older');
+    });
+
     test('FR-5.1: события вне окна ранжируются по времени начала', () {
       final later = task('a',
           scheduledAt: DateTime(2026, 12, 2, 12),

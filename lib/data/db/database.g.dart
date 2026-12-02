@@ -166,6 +166,20 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
       defaultConstraints:
           GeneratedColumn.constraintIsAlways('CHECK ("all_day" IN (0, 1))'),
       defaultValue: const Constant(false));
+  static const VerificationMeta _recurrenceUnitMeta =
+      const VerificationMeta('recurrenceUnit');
+  @override
+  late final GeneratedColumn<String> recurrenceUnit = GeneratedColumn<String>(
+      'recurrence_unit', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _recurrenceIntervalMeta =
+      const VerificationMeta('recurrenceInterval');
+  @override
+  late final GeneratedColumn<int> recurrenceInterval = GeneratedColumn<int>(
+      'recurrence_interval', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(1));
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -191,7 +205,9 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
         updatedAt,
         completedAt,
         version,
-        allDay
+        allDay,
+        recurrenceUnit,
+        recurrenceInterval
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -324,6 +340,18 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
       context.handle(_allDayMeta,
           allDay.isAcceptableOrUnknown(data['all_day']!, _allDayMeta));
     }
+    if (data.containsKey('recurrence_unit')) {
+      context.handle(
+          _recurrenceUnitMeta,
+          recurrenceUnit.isAcceptableOrUnknown(
+              data['recurrence_unit']!, _recurrenceUnitMeta));
+    }
+    if (data.containsKey('recurrence_interval')) {
+      context.handle(
+          _recurrenceIntervalMeta,
+          recurrenceInterval.isAcceptableOrUnknown(
+              data['recurrence_interval']!, _recurrenceIntervalMeta));
+    }
     return context;
   }
 
@@ -381,6 +409,10 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
           .read(DriftSqlType.int, data['${effectivePrefix}version'])!,
       allDay: attachedDatabase.typeMapping
           .read(DriftSqlType.bool, data['${effectivePrefix}all_day'])!,
+      recurrenceUnit: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}recurrence_unit']),
+      recurrenceInterval: attachedDatabase.typeMapping.read(
+          DriftSqlType.int, data['${effectivePrefix}recurrence_interval'])!,
     );
   }
 
@@ -418,6 +450,11 @@ class Task extends DataClass implements Insertable<Task> {
   /// FR-5.2 (v5): «дата без времени». Для дедлайна — «до конца дня»
   /// (в БД 23:59), для события — событие на весь день (в БД 00:00).
   final bool allDay;
+
+  /// FR-12 (v6): повторение от предыдущего дедлайна/начала события.
+  /// NULL — разовая задача; interval ≥ 1.
+  final String? recurrenceUnit;
+  final int recurrenceInterval;
   const Task(
       {required this.id,
       required this.title,
@@ -442,7 +479,9 @@ class Task extends DataClass implements Insertable<Task> {
       required this.updatedAt,
       this.completedAt,
       required this.version,
-      required this.allDay});
+      required this.allDay,
+      this.recurrenceUnit,
+      required this.recurrenceInterval});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -492,6 +531,10 @@ class Task extends DataClass implements Insertable<Task> {
     }
     map['version'] = Variable<int>(version);
     map['all_day'] = Variable<bool>(allDay);
+    if (!nullToAbsent || recurrenceUnit != null) {
+      map['recurrence_unit'] = Variable<String>(recurrenceUnit);
+    }
+    map['recurrence_interval'] = Variable<int>(recurrenceInterval);
     return map;
   }
 
@@ -543,6 +586,10 @@ class Task extends DataClass implements Insertable<Task> {
           : Value(completedAt),
       version: Value(version),
       allDay: Value(allDay),
+      recurrenceUnit: recurrenceUnit == null && nullToAbsent
+          ? const Value.absent()
+          : Value(recurrenceUnit),
+      recurrenceInterval: Value(recurrenceInterval),
     );
   }
 
@@ -574,6 +621,8 @@ class Task extends DataClass implements Insertable<Task> {
       completedAt: serializer.fromJson<int?>(json['completedAt']),
       version: serializer.fromJson<int>(json['version']),
       allDay: serializer.fromJson<bool>(json['allDay']),
+      recurrenceUnit: serializer.fromJson<String?>(json['recurrenceUnit']),
+      recurrenceInterval: serializer.fromJson<int>(json['recurrenceInterval']),
     );
   }
   @override
@@ -604,6 +653,8 @@ class Task extends DataClass implements Insertable<Task> {
       'completedAt': serializer.toJson<int?>(completedAt),
       'version': serializer.toJson<int>(version),
       'allDay': serializer.toJson<bool>(allDay),
+      'recurrenceUnit': serializer.toJson<String?>(recurrenceUnit),
+      'recurrenceInterval': serializer.toJson<int>(recurrenceInterval),
     };
   }
 
@@ -631,7 +682,9 @@ class Task extends DataClass implements Insertable<Task> {
           int? updatedAt,
           Value<int?> completedAt = const Value.absent(),
           int? version,
-          bool? allDay}) =>
+          bool? allDay,
+          Value<String?> recurrenceUnit = const Value.absent(),
+          int? recurrenceInterval}) =>
       Task(
         id: id ?? this.id,
         title: title ?? this.title,
@@ -660,6 +713,9 @@ class Task extends DataClass implements Insertable<Task> {
         completedAt: completedAt.present ? completedAt.value : this.completedAt,
         version: version ?? this.version,
         allDay: allDay ?? this.allDay,
+        recurrenceUnit:
+            recurrenceUnit.present ? recurrenceUnit.value : this.recurrenceUnit,
+        recurrenceInterval: recurrenceInterval ?? this.recurrenceInterval,
       );
   Task copyWithCompanion(TasksCompanion data) {
     return Task(
@@ -698,6 +754,12 @@ class Task extends DataClass implements Insertable<Task> {
           data.completedAt.present ? data.completedAt.value : this.completedAt,
       version: data.version.present ? data.version.value : this.version,
       allDay: data.allDay.present ? data.allDay.value : this.allDay,
+      recurrenceUnit: data.recurrenceUnit.present
+          ? data.recurrenceUnit.value
+          : this.recurrenceUnit,
+      recurrenceInterval: data.recurrenceInterval.present
+          ? data.recurrenceInterval.value
+          : this.recurrenceInterval,
     );
   }
 
@@ -727,7 +789,9 @@ class Task extends DataClass implements Insertable<Task> {
           ..write('updatedAt: $updatedAt, ')
           ..write('completedAt: $completedAt, ')
           ..write('version: $version, ')
-          ..write('allDay: $allDay')
+          ..write('allDay: $allDay, ')
+          ..write('recurrenceUnit: $recurrenceUnit, ')
+          ..write('recurrenceInterval: $recurrenceInterval')
           ..write(')'))
         .toString();
   }
@@ -757,7 +821,9 @@ class Task extends DataClass implements Insertable<Task> {
         updatedAt,
         completedAt,
         version,
-        allDay
+        allDay,
+        recurrenceUnit,
+        recurrenceInterval
       ]);
   @override
   bool operator ==(Object other) =>
@@ -786,7 +852,9 @@ class Task extends DataClass implements Insertable<Task> {
           other.updatedAt == this.updatedAt &&
           other.completedAt == this.completedAt &&
           other.version == this.version &&
-          other.allDay == this.allDay);
+          other.allDay == this.allDay &&
+          other.recurrenceUnit == this.recurrenceUnit &&
+          other.recurrenceInterval == this.recurrenceInterval);
 }
 
 class TasksCompanion extends UpdateCompanion<Task> {
@@ -814,6 +882,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
   final Value<int?> completedAt;
   final Value<int> version;
   final Value<bool> allDay;
+  final Value<String?> recurrenceUnit;
+  final Value<int> recurrenceInterval;
   final Value<int> rowid;
   const TasksCompanion({
     this.id = const Value.absent(),
@@ -840,6 +910,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
     this.completedAt = const Value.absent(),
     this.version = const Value.absent(),
     this.allDay = const Value.absent(),
+    this.recurrenceUnit = const Value.absent(),
+    this.recurrenceInterval = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   TasksCompanion.insert({
@@ -867,6 +939,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
     this.completedAt = const Value.absent(),
     this.version = const Value.absent(),
     this.allDay = const Value.absent(),
+    this.recurrenceUnit = const Value.absent(),
+    this.recurrenceInterval = const Value.absent(),
     this.rowid = const Value.absent(),
   })  : id = Value(id),
         title = Value(title),
@@ -897,6 +971,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
     Expression<int>? completedAt,
     Expression<int>? version,
     Expression<bool>? allDay,
+    Expression<String>? recurrenceUnit,
+    Expression<int>? recurrenceInterval,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -924,6 +1000,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
       if (completedAt != null) 'completed_at': completedAt,
       if (version != null) 'version': version,
       if (allDay != null) 'all_day': allDay,
+      if (recurrenceUnit != null) 'recurrence_unit': recurrenceUnit,
+      if (recurrenceInterval != null) 'recurrence_interval': recurrenceInterval,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -953,6 +1031,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
       Value<int?>? completedAt,
       Value<int>? version,
       Value<bool>? allDay,
+      Value<String?>? recurrenceUnit,
+      Value<int>? recurrenceInterval,
       Value<int>? rowid}) {
     return TasksCompanion(
       id: id ?? this.id,
@@ -979,6 +1059,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
       completedAt: completedAt ?? this.completedAt,
       version: version ?? this.version,
       allDay: allDay ?? this.allDay,
+      recurrenceUnit: recurrenceUnit ?? this.recurrenceUnit,
+      recurrenceInterval: recurrenceInterval ?? this.recurrenceInterval,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1058,6 +1140,12 @@ class TasksCompanion extends UpdateCompanion<Task> {
     if (allDay.present) {
       map['all_day'] = Variable<bool>(allDay.value);
     }
+    if (recurrenceUnit.present) {
+      map['recurrence_unit'] = Variable<String>(recurrenceUnit.value);
+    }
+    if (recurrenceInterval.present) {
+      map['recurrence_interval'] = Variable<int>(recurrenceInterval.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1091,6 +1179,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
           ..write('completedAt: $completedAt, ')
           ..write('version: $version, ')
           ..write('allDay: $allDay, ')
+          ..write('recurrenceUnit: $recurrenceUnit, ')
+          ..write('recurrenceInterval: $recurrenceInterval, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -2817,6 +2907,8 @@ typedef $$TasksTableCreateCompanionBuilder = TasksCompanion Function({
   Value<int?> completedAt,
   Value<int> version,
   Value<bool> allDay,
+  Value<String?> recurrenceUnit,
+  Value<int> recurrenceInterval,
   Value<int> rowid,
 });
 typedef $$TasksTableUpdateCompanionBuilder = TasksCompanion Function({
@@ -2844,6 +2936,8 @@ typedef $$TasksTableUpdateCompanionBuilder = TasksCompanion Function({
   Value<int?> completedAt,
   Value<int> version,
   Value<bool> allDay,
+  Value<String?> recurrenceUnit,
+  Value<int> recurrenceInterval,
   Value<int> rowid,
 });
 
@@ -2927,6 +3021,14 @@ class $$TasksTableFilterComposer extends Composer<_$AppDatabase, $TasksTable> {
 
   ColumnFilters<bool> get allDay => $composableBuilder(
       column: $table.allDay, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get recurrenceUnit => $composableBuilder(
+      column: $table.recurrenceUnit,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get recurrenceInterval => $composableBuilder(
+      column: $table.recurrenceInterval,
+      builder: (column) => ColumnFilters(column));
 }
 
 class $$TasksTableOrderingComposer
@@ -3012,6 +3114,14 @@ class $$TasksTableOrderingComposer
 
   ColumnOrderings<bool> get allDay => $composableBuilder(
       column: $table.allDay, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get recurrenceUnit => $composableBuilder(
+      column: $table.recurrenceUnit,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get recurrenceInterval => $composableBuilder(
+      column: $table.recurrenceInterval,
+      builder: (column) => ColumnOrderings(column));
 }
 
 class $$TasksTableAnnotationComposer
@@ -3094,6 +3204,12 @@ class $$TasksTableAnnotationComposer
 
   GeneratedColumn<bool> get allDay =>
       $composableBuilder(column: $table.allDay, builder: (column) => column);
+
+  GeneratedColumn<String> get recurrenceUnit => $composableBuilder(
+      column: $table.recurrenceUnit, builder: (column) => column);
+
+  GeneratedColumn<int> get recurrenceInterval => $composableBuilder(
+      column: $table.recurrenceInterval, builder: (column) => column);
 }
 
 class $$TasksTableTableManager extends RootTableManager<
@@ -3143,6 +3259,8 @@ class $$TasksTableTableManager extends RootTableManager<
             Value<int?> completedAt = const Value.absent(),
             Value<int> version = const Value.absent(),
             Value<bool> allDay = const Value.absent(),
+            Value<String?> recurrenceUnit = const Value.absent(),
+            Value<int> recurrenceInterval = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               TasksCompanion(
@@ -3170,6 +3288,8 @@ class $$TasksTableTableManager extends RootTableManager<
             completedAt: completedAt,
             version: version,
             allDay: allDay,
+            recurrenceUnit: recurrenceUnit,
+            recurrenceInterval: recurrenceInterval,
             rowid: rowid,
           ),
           createCompanionCallback: ({
@@ -3197,6 +3317,8 @@ class $$TasksTableTableManager extends RootTableManager<
             Value<int?> completedAt = const Value.absent(),
             Value<int> version = const Value.absent(),
             Value<bool> allDay = const Value.absent(),
+            Value<String?> recurrenceUnit = const Value.absent(),
+            Value<int> recurrenceInterval = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               TasksCompanion.insert(
@@ -3224,6 +3346,8 @@ class $$TasksTableTableManager extends RootTableManager<
             completedAt: completedAt,
             version: version,
             allDay: allDay,
+            recurrenceUnit: recurrenceUnit,
+            recurrenceInterval: recurrenceInterval,
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
