@@ -10,7 +10,9 @@ void main() {
     expect(p.tags, ['дом']);
     expect(p.project, 'личное');
     expect(p.priority, 4);
-    expect(p.deadline, DateTime(2026, 11, 12));
+    // FR-5.2: дата без времени — дедлайн до конца дня.
+    expect(p.deadline, DateTime(2026, 11, 12, 23, 59));
+    expect(p.allDay, isTrue);
     expect(p.isEvent, isFalse);
   });
 
@@ -20,13 +22,21 @@ void main() {
     expect(p.title, 'Дентист');
     expect(p.scheduledAt, DateTime(2026, 11, 13, 14, 0));
     expect(p.deadline, isNull);
+    expect(p.allDay, isFalse);
+  });
+
+  test('событие без времени — на весь день (FR-5.2)', () {
+    final p = parseQuickInput('событие Конференция завтра', now);
+    expect(p.isEvent, isTrue);
+    expect(p.allDay, isTrue);
+    expect(p.scheduledAt, DateTime(2026, 11, 12));
   });
 
   test('дата дд.мм без года — ближайшая в будущем', () {
     final p = parseQuickInput('Отчёт 25.11 !5', now);
-    expect(p.deadline, DateTime(2026, 11, 25));
+    expect(p.deadline, DateTime(2026, 11, 25, 23, 59));
     final past = parseQuickInput('Что-то 01.01', now);
-    expect(past.deadline, DateTime(2027, 1, 1));
+    expect(past.deadline, DateTime(2027, 1, 1, 23, 59));
   });
 
   test('только время: прошедшее сегодня переносится на завтра', () {
@@ -38,7 +48,7 @@ void main() {
 
   test('через N дней', () {
     final p = parseQuickInput('Проверить почту через 3 дня', now);
-    expect(p.deadline, DateTime(2026, 11, 14));
+    expect(p.deadline, DateTime(2026, 11, 14, 23, 59));
   });
 
   test('нераспознанные токены остаются в названии', () {

@@ -46,6 +46,10 @@ class Tasks extends Table {
   IntColumn get completedAt => integer().nullable()();
   IntColumn get version => integer().withDefault(const Constant(1))();
 
+  /// FR-5.2 (v5): «дата без времени». Для дедлайна — «до конца дня»
+  /// (в БД 23:59), для события — событие на весь день (в БД 00:00).
+  BoolColumn get allDay => boolean().withDefault(const Constant(false))();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -126,7 +130,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -148,6 +152,10 @@ class AppDatabase extends _$AppDatabase {
             await migrator.addColumn(tags, tags.sortIndex);
             await migrator.addColumn(projects, projects.scoreBonus);
             await migrator.addColumn(projects, projects.sortIndex);
+          }
+          // v4 → v5 (FR-5.2): «дата без времени» — all_day у задач.
+          if (from < 5) {
+            await migrator.addColumn(tasks, tasks.allDay);
           }
         },
       );

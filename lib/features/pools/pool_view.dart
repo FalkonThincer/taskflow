@@ -70,7 +70,8 @@ class PoolView extends ConsumerWidget {
                   hint: 'Новая задача в «$title»…',
                 ),
                 const SizedBox(height: 12),
-                FocusCard(task: focus),
+                // FR-3.5: в пулах фокус-карточка компактная (≤ ¼ экрана).
+                FocusCard(task: focus, compact: true),
               ],
             ),
           ),

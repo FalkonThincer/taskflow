@@ -15,6 +15,10 @@ class ParsedQuickInput {
   final DateTime? scheduledAt;
   final bool isEvent;
 
+  /// FR-5.2: дата задана без времени — дедлайн «до конца дня» (23:59)
+  /// или событие на весь день.
+  final bool allDay;
+
   const ParsedQuickInput({
     required this.title,
     this.tags = const [],
@@ -24,6 +28,7 @@ class ParsedQuickInput {
     this.deadline,
     this.scheduledAt,
     this.isEvent = false,
+    this.allDay = false,
   });
 }
 
@@ -126,6 +131,13 @@ ParsedQuickInput parseQuickInput(String raw, DateTime now) {
     }
   }
 
+  // FR-5.2: дата без времени. Дедлайн — до конца дня (23:59), событие —
+  // на весь день (00:00 + флаг allDay).
+  final allDay = date != null && hour == null;
+  final effectiveDateTime = (allDay && !isEvent && dateTime != null)
+      ? deadlineEndOfDay(dateTime)
+      : dateTime;
+
   return ParsedQuickInput(
     title: titleParts.join(' '),
     tags: tags,
@@ -133,10 +145,14 @@ ParsedQuickInput parseQuickInput(String raw, DateTime now) {
     priority: priority,
     effort: effort,
     isEvent: isEvent,
-    scheduledAt: isEvent ? dateTime : null,
-    deadline: isEvent ? null : dateTime,
+    allDay: allDay,
+    scheduledAt: isEvent ? effectiveDateTime : null,
+    deadline: isEvent ? null : effectiveDateTime,
   );
 }
+
+/// Конец дня для дедлайна без времени (FR-5.2): 23:59.
+DateTime deadlineEndOfDay(DateTime d) => DateTime(d.year, d.month, d.day, 23, 59);
 
 /// Ближайший следующий указанный день недели (если сегодня — то сегодня
 /// не считается: берём следующий, т.к. «в пт» обычно про будущее).

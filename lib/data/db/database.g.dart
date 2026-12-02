@@ -157,6 +157,15 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
       type: DriftSqlType.int,
       requiredDuringInsert: false,
       defaultValue: const Constant(1));
+  static const VerificationMeta _allDayMeta = const VerificationMeta('allDay');
+  @override
+  late final GeneratedColumn<bool> allDay = GeneratedColumn<bool>(
+      'all_day', aliasedName, false,
+      type: DriftSqlType.bool,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('CHECK ("all_day" IN (0, 1))'),
+      defaultValue: const Constant(false));
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -181,7 +190,8 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
         createdAt,
         updatedAt,
         completedAt,
-        version
+        version,
+        allDay
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -310,6 +320,10 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
       context.handle(_versionMeta,
           version.isAcceptableOrUnknown(data['version']!, _versionMeta));
     }
+    if (data.containsKey('all_day')) {
+      context.handle(_allDayMeta,
+          allDay.isAcceptableOrUnknown(data['all_day']!, _allDayMeta));
+    }
     return context;
   }
 
@@ -365,6 +379,8 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
           .read(DriftSqlType.int, data['${effectivePrefix}completed_at']),
       version: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}version'])!,
+      allDay: attachedDatabase.typeMapping
+          .read(DriftSqlType.bool, data['${effectivePrefix}all_day'])!,
     );
   }
 
@@ -398,6 +414,10 @@ class Task extends DataClass implements Insertable<Task> {
   final int updatedAt;
   final int? completedAt;
   final int version;
+
+  /// FR-5.2 (v5): «дата без времени». Для дедлайна — «до конца дня»
+  /// (в БД 23:59), для события — событие на весь день (в БД 00:00).
+  final bool allDay;
   const Task(
       {required this.id,
       required this.title,
@@ -421,7 +441,8 @@ class Task extends DataClass implements Insertable<Task> {
       required this.createdAt,
       required this.updatedAt,
       this.completedAt,
-      required this.version});
+      required this.version,
+      required this.allDay});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -470,6 +491,7 @@ class Task extends DataClass implements Insertable<Task> {
       map['completed_at'] = Variable<int>(completedAt);
     }
     map['version'] = Variable<int>(version);
+    map['all_day'] = Variable<bool>(allDay);
     return map;
   }
 
@@ -520,6 +542,7 @@ class Task extends DataClass implements Insertable<Task> {
           ? const Value.absent()
           : Value(completedAt),
       version: Value(version),
+      allDay: Value(allDay),
     );
   }
 
@@ -550,6 +573,7 @@ class Task extends DataClass implements Insertable<Task> {
       updatedAt: serializer.fromJson<int>(json['updatedAt']),
       completedAt: serializer.fromJson<int?>(json['completedAt']),
       version: serializer.fromJson<int>(json['version']),
+      allDay: serializer.fromJson<bool>(json['allDay']),
     );
   }
   @override
@@ -579,6 +603,7 @@ class Task extends DataClass implements Insertable<Task> {
       'updatedAt': serializer.toJson<int>(updatedAt),
       'completedAt': serializer.toJson<int?>(completedAt),
       'version': serializer.toJson<int>(version),
+      'allDay': serializer.toJson<bool>(allDay),
     };
   }
 
@@ -605,7 +630,8 @@ class Task extends DataClass implements Insertable<Task> {
           int? createdAt,
           int? updatedAt,
           Value<int?> completedAt = const Value.absent(),
-          int? version}) =>
+          int? version,
+          bool? allDay}) =>
       Task(
         id: id ?? this.id,
         title: title ?? this.title,
@@ -633,6 +659,7 @@ class Task extends DataClass implements Insertable<Task> {
         updatedAt: updatedAt ?? this.updatedAt,
         completedAt: completedAt.present ? completedAt.value : this.completedAt,
         version: version ?? this.version,
+        allDay: allDay ?? this.allDay,
       );
   Task copyWithCompanion(TasksCompanion data) {
     return Task(
@@ -670,6 +697,7 @@ class Task extends DataClass implements Insertable<Task> {
       completedAt:
           data.completedAt.present ? data.completedAt.value : this.completedAt,
       version: data.version.present ? data.version.value : this.version,
+      allDay: data.allDay.present ? data.allDay.value : this.allDay,
     );
   }
 
@@ -698,7 +726,8 @@ class Task extends DataClass implements Insertable<Task> {
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('completedAt: $completedAt, ')
-          ..write('version: $version')
+          ..write('version: $version, ')
+          ..write('allDay: $allDay')
           ..write(')'))
         .toString();
   }
@@ -727,7 +756,8 @@ class Task extends DataClass implements Insertable<Task> {
         createdAt,
         updatedAt,
         completedAt,
-        version
+        version,
+        allDay
       ]);
   @override
   bool operator ==(Object other) =>
@@ -755,7 +785,8 @@ class Task extends DataClass implements Insertable<Task> {
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt &&
           other.completedAt == this.completedAt &&
-          other.version == this.version);
+          other.version == this.version &&
+          other.allDay == this.allDay);
 }
 
 class TasksCompanion extends UpdateCompanion<Task> {
@@ -782,6 +813,7 @@ class TasksCompanion extends UpdateCompanion<Task> {
   final Value<int> updatedAt;
   final Value<int?> completedAt;
   final Value<int> version;
+  final Value<bool> allDay;
   final Value<int> rowid;
   const TasksCompanion({
     this.id = const Value.absent(),
@@ -807,6 +839,7 @@ class TasksCompanion extends UpdateCompanion<Task> {
     this.updatedAt = const Value.absent(),
     this.completedAt = const Value.absent(),
     this.version = const Value.absent(),
+    this.allDay = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   TasksCompanion.insert({
@@ -833,6 +866,7 @@ class TasksCompanion extends UpdateCompanion<Task> {
     required int updatedAt,
     this.completedAt = const Value.absent(),
     this.version = const Value.absent(),
+    this.allDay = const Value.absent(),
     this.rowid = const Value.absent(),
   })  : id = Value(id),
         title = Value(title),
@@ -862,6 +896,7 @@ class TasksCompanion extends UpdateCompanion<Task> {
     Expression<int>? updatedAt,
     Expression<int>? completedAt,
     Expression<int>? version,
+    Expression<bool>? allDay,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -888,6 +923,7 @@ class TasksCompanion extends UpdateCompanion<Task> {
       if (updatedAt != null) 'updated_at': updatedAt,
       if (completedAt != null) 'completed_at': completedAt,
       if (version != null) 'version': version,
+      if (allDay != null) 'all_day': allDay,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -916,6 +952,7 @@ class TasksCompanion extends UpdateCompanion<Task> {
       Value<int>? updatedAt,
       Value<int?>? completedAt,
       Value<int>? version,
+      Value<bool>? allDay,
       Value<int>? rowid}) {
     return TasksCompanion(
       id: id ?? this.id,
@@ -941,6 +978,7 @@ class TasksCompanion extends UpdateCompanion<Task> {
       updatedAt: updatedAt ?? this.updatedAt,
       completedAt: completedAt ?? this.completedAt,
       version: version ?? this.version,
+      allDay: allDay ?? this.allDay,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1017,6 +1055,9 @@ class TasksCompanion extends UpdateCompanion<Task> {
     if (version.present) {
       map['version'] = Variable<int>(version.value);
     }
+    if (allDay.present) {
+      map['all_day'] = Variable<bool>(allDay.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1049,6 +1090,7 @@ class TasksCompanion extends UpdateCompanion<Task> {
           ..write('updatedAt: $updatedAt, ')
           ..write('completedAt: $completedAt, ')
           ..write('version: $version, ')
+          ..write('allDay: $allDay, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -2774,6 +2816,7 @@ typedef $$TasksTableCreateCompanionBuilder = TasksCompanion Function({
   required int updatedAt,
   Value<int?> completedAt,
   Value<int> version,
+  Value<bool> allDay,
   Value<int> rowid,
 });
 typedef $$TasksTableUpdateCompanionBuilder = TasksCompanion Function({
@@ -2800,6 +2843,7 @@ typedef $$TasksTableUpdateCompanionBuilder = TasksCompanion Function({
   Value<int> updatedAt,
   Value<int?> completedAt,
   Value<int> version,
+  Value<bool> allDay,
   Value<int> rowid,
 });
 
@@ -2880,6 +2924,9 @@ class $$TasksTableFilterComposer extends Composer<_$AppDatabase, $TasksTable> {
 
   ColumnFilters<int> get version => $composableBuilder(
       column: $table.version, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<bool> get allDay => $composableBuilder(
+      column: $table.allDay, builder: (column) => ColumnFilters(column));
 }
 
 class $$TasksTableOrderingComposer
@@ -2962,6 +3009,9 @@ class $$TasksTableOrderingComposer
 
   ColumnOrderings<int> get version => $composableBuilder(
       column: $table.version, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<bool> get allDay => $composableBuilder(
+      column: $table.allDay, builder: (column) => ColumnOrderings(column));
 }
 
 class $$TasksTableAnnotationComposer
@@ -3041,6 +3091,9 @@ class $$TasksTableAnnotationComposer
 
   GeneratedColumn<int> get version =>
       $composableBuilder(column: $table.version, builder: (column) => column);
+
+  GeneratedColumn<bool> get allDay =>
+      $composableBuilder(column: $table.allDay, builder: (column) => column);
 }
 
 class $$TasksTableTableManager extends RootTableManager<
@@ -3089,6 +3142,7 @@ class $$TasksTableTableManager extends RootTableManager<
             Value<int> updatedAt = const Value.absent(),
             Value<int?> completedAt = const Value.absent(),
             Value<int> version = const Value.absent(),
+            Value<bool> allDay = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               TasksCompanion(
@@ -3115,6 +3169,7 @@ class $$TasksTableTableManager extends RootTableManager<
             updatedAt: updatedAt,
             completedAt: completedAt,
             version: version,
+            allDay: allDay,
             rowid: rowid,
           ),
           createCompanionCallback: ({
@@ -3141,6 +3196,7 @@ class $$TasksTableTableManager extends RootTableManager<
             required int updatedAt,
             Value<int?> completedAt = const Value.absent(),
             Value<int> version = const Value.absent(),
+            Value<bool> allDay = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               TasksCompanion.insert(
@@ -3167,6 +3223,7 @@ class $$TasksTableTableManager extends RootTableManager<
             updatedAt: updatedAt,
             completedAt: completedAt,
             version: version,
+            allDay: allDay,
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0

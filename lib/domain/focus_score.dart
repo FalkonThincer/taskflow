@@ -9,7 +9,10 @@ class FocusConfig {
   final double ageBonusCap; // 5
   final double effortPenaltyPerPoint; // 1
   final double eventBoostScore; // 1000
-  final Duration eventBoostWindow; // 60 минут до начала
+
+  /// FR-5.1: окно выхода события в фокус = окно напоминания о нём
+  /// (настройка event_reminder_min, по умолчанию 15 минут до начала).
+  final Duration eventBoostWindow;
 
   const FocusConfig({
     this.priorityWeight = 10,
@@ -18,7 +21,7 @@ class FocusConfig {
     this.ageBonusCap = 5,
     this.effortPenaltyPerPoint = 1,
     this.eventBoostScore = 1000,
-    this.eventBoostWindow = const Duration(minutes: 60),
+    this.eventBoostWindow = const Duration(minutes: 15),
   });
 }
 
@@ -50,15 +53,26 @@ double ageBonus(DateTime createdAt, DateTime now, FocusConfig cfg) {
 }
 
 /// Событие «наступило»: окно eventBoostWindow до начала и далее до закрытия.
+/// Событие на весь день (FR-5.2) — в фокус-окне весь свой день.
 bool inEventWindow(TaskItem t, DateTime now, FocusConfig cfg) {
   final start = t.scheduledAt;
   if (start == null) return false;
+  if (t.allDay) {
+    return now.year == start.year &&
+        now.month == start.month &&
+        now.day == start.day;
+  }
   return !now.isBefore(start.subtract(cfg.eventBoostWindow));
 }
 
 /// Базовый скоринг задачи без ярусных надбавок и ручного смещения
 /// (события обрабатываются компаратором очереди, см. [focusQueue]).
-double scoreOf(TaskItem t, DateTime now, [FocusConfig cfg = const FocusConfig()]) {
+/// FR-5.1: у события нет приоритета и трудоёмкости — скоринг события
+/// вне его окна определяется только возрастным бонусом, а среди событий
+/// порядок задаёт время начала (см. [_compare]).
+double scoreOf(TaskItem t, DateTime now,
+    [FocusConfig cfg = const FocusConfig()]) {
+  if (t.isEvent) return ageBonus(t.createdAt, now, cfg);
   return cfg.priorityWeight * t.priority +
       cfg.urgencyWeight * urgency(t.deadline, now) +
       ageBonus(t.createdAt, now, cfg) -
@@ -119,8 +133,15 @@ int _compare(TaskItem a, TaskItem b, DateTime now, FocusConfig cfg) {
     return c != 0 ? c : _fifo(a, b);
   }
 
+  // FR-5.1: события вне окна — по времени начала (раньше = выше),
+  // независимо от возрастного бонуса и ручного смещения.
+  if (a.isEvent && b.isEvent) {
+    final s = a.scheduledAt!.compareTo(b.scheduledAt!);
+    if (s != 0) return s;
+  }
   final c = effectiveScore(b, now, cfg).compareTo(effectiveScore(a, now, cfg));
-  return c != 0 ? c : _fifo(a, b);
+  if (c != 0) return c;
+  return _fifo(a, b);
 }
 
 /// FIFO-тай-брейкер: раньше созданная — выше; id — финальный детерминизм.

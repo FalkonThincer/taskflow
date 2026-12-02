@@ -109,10 +109,24 @@ class NotificationService {
     for (final t in tasks) {
       final start = t.scheduledAt;
       if (start != null) {
-        final at = start.subtract(eventOffset);
-        if (at.isAfter(now)) {
-          desired.add(_Pending(_id(t.id, 'event'),
-              'Событие через ${eventOffset.inMinutes} мин', t.title, at));
+        if (t.allDay) {
+          // FR-5.2: событие на весь день — напоминание утром этого дня
+          // (время = настройке ежедневного «задача дня»).
+          final dayMinutes =
+              int.tryParse(settings['daily_focus_minutes'] ?? '') ??
+                  _defaultDailyFocusMinutes;
+          final at = DateTime(start.year, start.month, start.day,
+              dayMinutes ~/ 60, dayMinutes % 60);
+          if (at.isAfter(now)) {
+            desired.add(_Pending(
+                _id(t.id, 'event'), 'Событие на весь день', t.title, at));
+          }
+        } else {
+          final at = start.subtract(eventOffset);
+          if (at.isAfter(now)) {
+            desired.add(_Pending(_id(t.id, 'event'),
+                'Событие через ${eventOffset.inMinutes} мин', t.title, at));
+          }
         }
       }
       final deadline = t.deadline;

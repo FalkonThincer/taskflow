@@ -32,13 +32,18 @@ class DatePickResult {
   final DateTime? value;
   final bool cleared;
 
-  const DatePickResult.set(this.value) : cleared = false;
+  /// FR-5.2: выбрана «только дата» — без времени. Дедлайн трактуется
+  /// как «до конца дня», событие — как событие на весь день.
+  final bool allDay;
+
+  const DatePickResult.set(this.value, {this.allDay = false}) : cleared = false;
   const DatePickResult.cleared()
       : value = null,
-        cleared = true;
+        cleared = true,
+        allDay = false;
 }
 
-/// Выбор даты и времени; есть явное «Убрать».
+/// Выбор даты и времени; есть явное «Убрать» и «Только дата» (FR-5.2).
 Future<DatePickResult?> pickDateTimeOrClear(
     BuildContext context, DateTime? current) async {
   final action = await showDialog<String>(
@@ -48,7 +53,11 @@ Future<DatePickResult?> pickDateTimeOrClear(
       children: [
         SimpleDialogOption(
           onPressed: () => Navigator.of(ctx).pop('pick'),
-          child: const Text('Выбрать…'),
+          child: const Text('Дата и время…'),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.of(ctx).pop('day'),
+          child: const Text('Только дата (без времени)…'),
         ),
         if (current != null)
           SimpleDialogOption(
@@ -74,6 +83,10 @@ Future<DatePickResult?> pickDateTimeOrClear(
     lastDate: DateTime(now.year + 5),
   );
   if (date == null || !context.mounted) return null;
+  if (action == 'day') {
+    return DatePickResult.set(DateTime(date.year, date.month, date.day),
+        allDay: true);
+  }
   final time = await showTimePicker(
     context: context,
     initialTime: TimeOfDay.fromDateTime(current ?? now),

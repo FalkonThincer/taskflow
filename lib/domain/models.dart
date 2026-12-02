@@ -42,6 +42,10 @@ class TaskItem {
   /// очереди; вне очереди всегда 0.
   final double poolBonus;
 
+  /// FR-5.2: «дата без времени». Дедлайн — до конца дня (хранится 23:59),
+  /// событие — на весь день (хранится 00:00).
+  final bool allDay;
+
   const TaskItem({
     required this.id,
     required this.title,
@@ -66,6 +70,7 @@ class TaskItem {
     this.completedAt,
     this.version = 1,
     this.poolBonus = 0,
+    this.allDay = false,
   });
 
   bool get isEvent => scheduledAt != null;
@@ -106,6 +111,7 @@ class TaskItem {
     DateTime? Function()? completedAt,
     int? version,
     double? poolBonus,
+    bool? allDay,
   }) {
     return TaskItem(
       id: id,
@@ -133,6 +139,7 @@ class TaskItem {
       completedAt: completedAt != null ? completedAt() : this.completedAt,
       version: version ?? this.version,
       poolBonus: poolBonus ?? this.poolBonus,
+      allDay: allDay ?? this.allDay,
     );
   }
 }

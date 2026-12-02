@@ -14,6 +14,9 @@ import 'close_parent_dialog.dart';
 /// Поле быстрого ввода (FR-1, FR-1.1). Опционально принимает контекст
 /// подпула для предзаполнения тега/проекта (FR-3). Иконка настройки
 /// открывает полный редактор с предзаполнением из распознанных токенов.
+/// FR-1.3: при вводе #тега/@проекта под полем показываются подсказки
+/// существующих; FR-1.4: после сохранения через редактор строка
+/// очищается, повторный Enter не создаёт дубль.
 class QuickInputField extends ConsumerStatefulWidget {
   final PoolContext? pool;
   final String hint;
@@ -42,10 +45,20 @@ class _QuickInputFieldState extends ConsumerState<QuickInputField> {
     super.dispose();
   }
 
+  /// FR-5.1: у события приоритет и трудоёмкость не действуют — токены
+  /// принимаем, но честно предупреждаем.
+  void _warnIfEventParams(ParsedQuickInput parsed) {
+    if (parsed.isEvent && (parsed.priority != null || parsed.effort != null)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('У события приоритет и трудоёмкость не действуют')));
+    }
+  }
+
   Future<void> _submit() async {
     final text = _controller.text;
     if (text.trim().isEmpty) return;
     final parsed = parseQuickInput(text, DateTime.now());
+    _warnIfEventParams(parsed);
     try {
       await ref
           .read(tasksRepositoryProvider)
@@ -59,39 +72,101 @@ class _QuickInputFieldState extends ConsumerState<QuickInputField> {
     }
   }
 
-  void _openEditor() {
+  Future<void> _openEditor() async {
     final parsed = parseQuickInput(_controller.text, DateTime.now());
-    showTaskEditDialog(context, prefill: parsed, pool: widget.pool);
+    _warnIfEventParams(parsed);
+    final saved =
+        await showTaskEditDialog(context, prefill: parsed, pool: widget.pool);
+    // FR-1.4: задача сохранена через редактор — исходная строка больше
+    // не нужна; иначе Enter по ней создавал дубль.
+    if (saved == true) _controller.clear();
+  }
+
+  /// FR-1.3: последний токен вида #.../@... → подсказки существующих
+  /// тегов/проектов (префикс без учёта регистра).
+  List<String> _suggestions() {
+    final text = _controller.text;
+    final match = RegExp(r'([#@])([\p{L}\p{N}_-]*)$', unicode: true)
+        .firstMatch(text.trimRight());
+    if (match == null) return const [];
+    final prefix = match.group(2)!.toLowerCase();
+    if (match.group(1) == '#') {
+      final tags = ref.read(tagsProvider).value ?? const [];
+      return [
+        for (final t in tags)
+          if (t.name.toLowerCase().startsWith(prefix)) t.name,
+      ].take(5).toList();
+    }
+    final projects = ref.read(projectsProvider).value ?? const [];
+    return [
+      for (final p in projects)
+        if (!p.archived && p.name.toLowerCase().startsWith(prefix)) p.name,
+    ].take(5).toList();
+  }
+
+  void _applySuggestion(String name) {
+    final text = _controller.text.trimRight();
+    final match = RegExp(r'([#@])([\p{L}\p{N}_-]*)$', unicode: true)
+        .firstMatch(text);
+    if (match == null) return;
+    _controller.text =
+        '${text.substring(0, match.start)}${match.group(1)}$name ';
+    _controller.selection =
+        TextSelection.collapsed(offset: _controller.text.length);
+    setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
-      controller: _controller,
-      autofocus: widget.autofocus,
-      textInputAction: TextInputAction.done,
-      onSubmitted: (_) => _submit(),
-      decoration: InputDecoration(
-        hintText: widget.hint,
-        helperText: '#тег @проект !приоритет ~трудоёмкость дата «событие»',
-        helperMaxLines: 2,
-        border: const OutlineInputBorder(),
-        suffixIcon: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              icon: const Icon(Icons.tune),
-              tooltip: 'Открыть в редакторе',
-              onPressed: _openEditor,
+    final suggestions = _suggestions();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: _controller,
+          autofocus: widget.autofocus,
+          textInputAction: TextInputAction.done,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _submit(),
+          decoration: InputDecoration(
+            hintText: widget.hint,
+            helperText:
+                '#тег @проект !приоритет ~трудоёмкость дата «событие»',
+            helperMaxLines: 2,
+            border: const OutlineInputBorder(),
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.tune),
+                  tooltip: 'Открыть в редакторе',
+                  onPressed: _openEditor,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.add),
+                  onPressed: _submit,
+                  tooltip: 'Сохранить',
+                ),
+              ],
             ),
-            IconButton(
-              icon: const Icon(Icons.add),
-              onPressed: _submit,
-              tooltip: 'Сохранить',
-            ),
-          ],
+          ),
         ),
-      ),
+        if (suggestions.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Wrap(
+              spacing: 6,
+              children: [
+                for (final s in suggestions)
+                  ActionChip(
+                    label: Text(s),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _applySuggestion(s),
+                  ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }
@@ -175,6 +250,9 @@ class _InlineTitleState extends State<InlineTitle> {
 
 /// Редактируемые параметры задачи «по нажатию» (приоритет, трудоёмкость,
 /// дедлайн/событие). Используется в фокус-карточке и окне задачи.
+/// FR-5.1: у события приоритета и трудоёмкости нет. FR-4.1: дедлайн
+/// дочерней задачи редактируется, но ограничен границей родителя
+/// (поджатие выполняет репозиторий).
 class EditableParams extends ConsumerWidget {
   final TaskItem task;
 
@@ -183,15 +261,6 @@ class EditableParams extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final repo = ref.read(tasksRepositoryProvider);
-    final all = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
-
-    // Дочерняя задача события — подготовительная: дедлайн автоматический.
-    var parentIsEvent = false;
-    for (final t in all) {
-      if (t.id == task.parentId && t.scheduledAt != null) {
-        parentIsEvent = true;
-      }
-    }
 
     Future<void> save(TaskItem Function() edit) async {
       final updated = edit();
@@ -215,51 +284,59 @@ class EditableParams extends ConsumerWidget {
             tooltip: 'Снять смещение в очереди',
             onPressed: () => repo.setScoreOffset(task.id, 0, null),
           ),
-        ActionChip(
-          avatar: const Icon(Icons.priority_high, size: 16),
-          label: Text('Приоритет ${task.priority}'),
-          onPressed: () async {
-            final v = await pickLevel(context, 'Приоритет', task.priority);
-            if (v != null) await save(() => task.copyWith(priority: v));
-          },
-        ),
-        ActionChip(
-          avatar: const Icon(Icons.fitness_center, size: 16),
-          label: Text('Трудоёмкость ${task.effort}'),
-          onPressed: () async {
-            final v = await pickLevel(context, 'Трудоёмкость', task.effort);
-            if (v != null) await save(() => task.copyWith(effort: v));
-          },
-        ),
+        if (!task.isEvent) ...[
+          ActionChip(
+            avatar: const Icon(Icons.priority_high, size: 16),
+            label: Text('Приоритет ${task.priority}'),
+            onPressed: () async {
+              final v = await pickLevel(context, 'Приоритет', task.priority);
+              if (v != null) await save(() => task.copyWith(priority: v));
+            },
+          ),
+          ActionChip(
+            avatar: const Icon(Icons.fitness_center, size: 16),
+            label: Text('Трудоёмкость ${task.effort}'),
+            onPressed: () async {
+              final v = await pickLevel(context, 'Трудоёмкость', task.effort);
+              if (v != null) await save(() => task.copyWith(effort: v));
+            },
+          ),
+        ],
         if (task.scheduledAt != null)
           ActionChip(
             avatar: const Icon(Icons.event, size: 16),
-            label: Text('Событие: ${fmtDt(task.scheduledAt)}'),
+            label: Text(task.allDay
+                ? 'Событие: ${fmtDate(task.scheduledAt)} (весь день)'
+                : 'Событие: ${fmtDt(task.scheduledAt)}'),
             tooltip: 'Изменить время события',
             onPressed: () async {
               final r = await pickDateTimeOrClear(context, task.scheduledAt);
               if (r == null) return;
-              await save(() =>
-                  task.copyWith(scheduledAt: () => r.cleared ? null : r.value));
+              await save(() => task.copyWith(
+                    scheduledAt: () => r.cleared ? null : r.value,
+                    allDay: !r.cleared && r.allDay,
+                  ));
             },
-          )
-        else if (parentIsEvent)
-          Chip(
-            avatar: const Icon(Icons.lock_outline, size: 16),
-            label: Text('Дедлайн = начало родительского события (авто)'
-                '${task.deadline != null ? ': ${fmtDt(task.deadline)}' : ''}'),
           )
         else
           ActionChip(
             avatar: const Icon(Icons.flag_outlined, size: 16),
             label: Text(task.deadline == null
                 ? 'Дедлайн'
-                : 'Дедлайн: ${fmtDt(task.deadline)}'),
+                : task.allDay
+                    ? 'Дедлайн: ${fmtDate(task.deadline)}'
+                    : 'Дедлайн: ${fmtDt(task.deadline)}'),
             onPressed: () async {
               final r = await pickDateTimeOrClear(context, task.deadline);
               if (r == null) return;
-              await save(() =>
-                  task.copyWith(deadline: () => r.cleared ? null : r.value));
+              await save(() => task.copyWith(
+                    deadline: () => r.cleared
+                        ? null
+                        : r.allDay
+                            ? deadlineEndOfDay(r.value!)
+                            : r.value,
+                    allDay: !r.cleared && r.allDay,
+                  ));
             },
           ),
       ],
@@ -273,10 +350,14 @@ class EditableParams extends ConsumerWidget {
 /// карточки подстраивается под содержимое, но не выше половины экрана —
 /// дальше скролл. Редактирование параметров — по нажатию на сами
 /// параметры.
+/// FR-3.5: [compact] — вариант для экранов пулов: не выше четверти
+/// экрана, название обрезается многоточием, заметки — одна строка,
+/// компактные кнопки.
 class FocusCard extends ConsumerWidget {
   final TaskItem? task;
+  final bool compact;
 
-  const FocusCard({super.key, required this.task});
+  const FocusCard({super.key, required this.task, this.compact = false});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -302,7 +383,8 @@ class FocusCard extends ConsumerWidget {
       ),
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.5,
+          maxHeight:
+              MediaQuery.of(context).size.height * (compact ? 0.25 : 0.5),
         ),
         child: SingleChildScrollView(
           child: Padding(
@@ -315,23 +397,33 @@ class FocusCard extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      InlineTitle(
-                        key: ValueKey(t.id),
-                        title: t.title,
-                        style: Theme.of(context).textTheme.titleLarge,
-                        onSave: (value) => repo.updateTask(t.copyWith(
-                              title: value,
-                              updatedAt: DateTime.now(),
-                              version: t.version + 1,
-                            )),
-                      ),
+                      if (compact)
+                        Text(
+                          t.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        )
+                      else
+                        InlineTitle(
+                          key: ValueKey(t.id),
+                          title: t.title,
+                          style: Theme.of(context).textTheme.titleLarge,
+                          onSave: (value) => repo.updateTask(t.copyWith(
+                                title: value,
+                                updatedAt: DateTime.now(),
+                                version: t.version + 1,
+                              )),
+                        ),
                       if (t.notes.isNotEmpty)
                         Text(
                           t.notes,
-                          style:
-                              Theme.of(context).textTheme.bodyLarge?.copyWith(
-                                    color: cs.onSurfaceVariant,
-                                  ),
+                          maxLines: compact ? 1 : null,
+                          overflow: compact ? TextOverflow.ellipsis : null,
+                          style: (compact
+                                  ? Theme.of(context).textTheme.bodyMedium
+                                  : Theme.of(context).textTheme.bodyLarge)
+                              ?.copyWith(color: cs.onSurfaceVariant),
                         ),
                       const SizedBox(height: 8),
                       EditableParams(task: t),
@@ -343,12 +435,17 @@ class FocusCard extends ConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton.filled(
-                      icon: const Icon(Icons.check, size: 20),
+                      icon: Icon(Icons.check, size: compact ? 18 : 20),
+                      visualDensity:
+                          compact ? VisualDensity.compact : null,
                       tooltip: 'Выполнено',
                       onPressed: () => _complete(context, ref, t),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.snooze_outlined, size: 20),
+                      icon: Icon(Icons.snooze_outlined,
+                          size: compact ? 18 : 20),
+                      visualDensity:
+                          compact ? VisualDensity.compact : null,
                       tooltip: 'Отложить',
                       onPressed: () {
                         final now = DateTime.now();
@@ -357,7 +454,10 @@ class FocusCard extends ConsumerWidget {
                       },
                     ),
                     IconButton(
-                      icon: const Icon(Icons.edit_outlined, size: 20),
+                      icon: Icon(Icons.edit_outlined,
+                          size: compact ? 18 : 20),
+                      visualDensity:
+                          compact ? VisualDensity.compact : null,
                       tooltip: 'Открыть в редакторе',
                       onPressed: () => showTaskEditDialog(context, id: t.id),
                     ),
@@ -384,6 +484,7 @@ Future<void> _complete(
 }
 
 /// Плитка задачи в списке пула. Тап — окно задачи (FR-2, FR-4).
+/// FR-5.1: у события нет приоритета — показывается время начала.
 class TaskListTile extends ConsumerWidget {
   final TaskItem task;
 
@@ -391,10 +492,18 @@ class TaskListTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final subtitle = <String>[
+      if (!task.isEvent) '!${task.priority}',
+      if (task.deadline != null)
+        task.allDay ? 'до ${fmtDate(task.deadline)}' : 'до ${fmtDt(task.deadline)}',
+      if (task.isEvent)
+        task.allDay
+            ? '${fmtDate(task.scheduledAt)} (весь день)'
+            : fmtDt(task.scheduledAt),
+    ].join(' · ');
     return ListTile(
       title: Text(task.title),
-      subtitle: Text('!${task.priority}'
-          '${task.deadline != null ? ' · до ${fmtDt(task.deadline)}' : ''}'),
+      subtitle: Text(subtitle),
       leading: Icon(task.isEvent ? Icons.event : Icons.task_alt),
       onTap: () => showTaskDialog(context, task.id),
       trailing: IconButton(

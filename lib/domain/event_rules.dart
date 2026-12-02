@@ -2,8 +2,9 @@ import 'models.dart';
 
 /// Правила событий и подготовительных задач (FR-5). Чистые функции.
 
-/// Сдвиг события: дедлайны всех подготовительных задач пересчитываются
-/// на новое время начала. Возвращает обновлённые копии подготовительных задач.
+/// Сдвиг события (FR-4.1): начало события — верхняя граница дедлайнов
+/// подготовительных задач. Поджимаются только те, чей дедлайн позже
+/// нового начала; более ранние дедлайны сохраняются.
 List<TaskItem> shiftEvent(
   DateTime newStart,
   List<TaskItem> prepTasks,
@@ -11,11 +12,14 @@ List<TaskItem> shiftEvent(
 ) {
   return [
     for (final t in prepTasks)
-      t.copyWith(
-        deadline: () => newStart,
-        updatedAt: now,
-        version: t.version + 1,
-      ),
+      if (t.deadline == null || t.deadline!.isAfter(newStart))
+        t.copyWith(
+          deadline: () => newStart,
+          updatedAt: now,
+          version: t.version + 1,
+        )
+      else
+        t,
   ];
 }
 

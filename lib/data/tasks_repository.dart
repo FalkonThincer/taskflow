@@ -114,6 +114,9 @@ final focusConfigProvider = Provider<FocusConfig>((ref) {
     priorityWeight: d('focus_priority_weight', 10),
     urgencyWeight: d('focus_urgency_weight', 25),
     effortPenaltyPerPoint: d('focus_effort_penalty', 1),
+    // FR-5.1: событие выходит в фокус одновременно с напоминанием о нём.
+    eventBoostWindow: Duration(
+        minutes: int.tryParse(s['event_reminder_min'] ?? '') ?? 15),
   );
 });
 
@@ -223,6 +226,7 @@ class TasksRepository {
         updatedAt: _fromMs(row.updatedAt)!,
         completedAt: _fromMs(row.completedAt),
         version: row.version,
+        allDay: row.allDay,
       );
 
   static DateTime? _fromMs(int? ms) =>
@@ -296,6 +300,7 @@ class TasksRepository {
       effort: parsed.effort ?? 3,
       deadline: parsed.deadline,
       scheduledAt: parsed.scheduledAt,
+      allDay: parsed.allDay,
       projectName: parsed.project,
       tagNames: parsed.tags,
       pool: pool,
@@ -312,6 +317,7 @@ class TasksRepository {
     int effort = 3,
     DateTime? deadline,
     DateTime? scheduledAt,
+    bool allDay = false,
     String? projectId,
     String? projectName,
     String? parentId,
@@ -339,6 +345,7 @@ class TasksRepository {
             deadline: Value(deadline != null ? _ms(deadline) : null),
             scheduledAt:
                 Value(scheduledAt != null ? _ms(scheduledAt) : null),
+            allDay: Value(allDay),
             projectId: Value(effectiveProjectId),
             parentId: Value(parentId),
             createdAt: Value(_ms(now)),
@@ -360,7 +367,7 @@ class TasksRepository {
 
     final row =
         await (db.select(db.tasks)..where((t) => t.id.equals(id))).getSingle();
-    await updateTask(toDomain(row), tagNames: null);
+    await updateTask(toDomain(row), tagNames: null, creating: true);
     _writes.notify();
     return id;
   }
@@ -368,16 +375,21 @@ class TasksRepository {
   /// Обновление задачи из редактора (FR-2).
   ///
   /// [tagNames]: null — теги не трогать; список — заменить теги целиком.
+  /// [creating]: вызов из createTask — теги наследуются только здесь (FR-4.1).
   ///
   /// Правила:
   /// - цикл дерева запрещён (FR-4);
-  /// - дочерняя задача события — подготовительная: её дедлайн = началу
-  ///   родительского события (FR-5);
-  /// - наследование от родителя (FR-4): проект (если не задан),
-  ///   теги (слияние);
+  /// - наследование от родителя (FR-4.1): проект — жёстко (всегда
+  ///   перезаписывается родительским); теги — мягко (только при создании);
+  ///   дедлайн — ограничение: по умолчанию равен родительской границе
+  ///   (дедлайну или началу события), можно раньше, позже — поджимается;
+  ///   у родителя без дедлайна ограничений нет;
   /// - дедлайн и начало события взаимоисключающи;
-  /// - сдвиг события пересчитывает дедлайны дочерних задач (FR-5).
-  Future<void> updateTask(TaskItem t, {List<String>? tagNames}) async {
+  /// - изменение границы/проекта распространяется на всех активных
+  ///   потомков (FR-4.1): дедлайны позже новой границы поджимаются,
+  ///   проект перезаписывается рекурсивно.
+  Future<void> updateTask(TaskItem t,
+      {List<String>? tagNames, bool creating = false}) async {
     final now = DateTime.now();
 
     if (t.parentId != null) {
@@ -390,20 +402,34 @@ class TasksRepository {
     var effective = t;
     final inheritedTags = <String>[];
 
-    // FR-4/FR-5: наследование от родителя.
+    // FR-4.1: наследование от родителя.
     if (t.parentId != null) {
       final parent = await (db.select(db.tasks)
             ..where((x) => x.id.equals(t.parentId!)))
           .getSingleOrNull();
       if (parent != null) {
-        if (effective.projectId == null && parent.projectId != null) {
+        // Проект — жёсткая привязка: поле у дочерней недоступно в UI,
+        // здесь значение всегда перезаписывается родительским.
+        if (parent.projectId != null) {
           effective = effective.copyWith(projectId: () => parent.projectId);
         }
-        inheritedTags.addAll(await getTagNames(parent.id));
-        // Родитель — событие: дочерняя задача становится подготовительной.
-        if (parent.scheduledAt != null && effective.scheduledAt == null) {
-          effective =
-              effective.copyWith(deadline: () => _fromMs(parent.scheduledAt));
+        // Теги — мягкое наследование: копируются только при создании,
+        // дальше у родителя и дочерней живут независимо.
+        if (creating) {
+          inheritedTags.addAll(await getTagNames(parent.id));
+        }
+        // Дедлайн — ограничение сверху (граница = дедлайн родителя или
+        // начало его события). Пустой дедлайн дочерней = «наследовать».
+        if (effective.scheduledAt == null) {
+          final boundMs = parent.scheduledAt ?? parent.deadline;
+          if (boundMs != null) {
+            final bound = _fromMs(boundMs)!;
+            if (effective.deadline == null) {
+              effective = effective.copyWith(deadline: () => bound);
+            } else if (effective.deadline!.isAfter(bound)) {
+              effective = effective.copyWith(deadline: () => bound);
+            }
+          }
         }
       }
     }
@@ -425,14 +451,15 @@ class TasksRepository {
         scheduledAt: Value(effective.scheduledAt != null
             ? _ms(effective.scheduledAt!)
             : null),
+        allDay: Value(effective.allDay),
         parentId: Value(effective.parentId),
         prepForId: const Value(null), // legacy-поле больше не используется
         projectId: Value(effective.projectId),
         updatedAt: Value(_ms(now)),
       ));
 
-      // Теги: полная замена, если передан список; в любом случае
-      // добавляем унаследованные от родителя.
+      // Теги: полная замена, если передан список; при создании дочерней
+      // добавляем унаследованные от родителя (FR-4.1).
       if (tagNames != null || inheritedTags.isNotEmpty) {
         final base = tagNames ?? await getTagNames(effective.id);
         final merged = <String>{...base, ...inheritedTags};
@@ -449,24 +476,37 @@ class TasksRepository {
       await _log(effective.id, 'upsert', null, now);
     });
 
-    // Сдвиг события → пересчёт дедлайнов дочерних (подготовительных) задач.
-    if (effective.scheduledAt != null) {
-      final childRows = await (db.select(db.tasks)
-            ..where((x) =>
-                x.parentId.equals(effective.id) & x.status.equals('active')))
-          .get();
-      for (final c in childRows) {
-        final child = toDomain(c);
-        if (child.scheduledAt == null) {
-          await (db.update(db.tasks)..where((x) => x.id.equals(child.id)))
-              .write(
-            TasksCompanion(
-              deadline: Value(_ms(effective.scheduledAt!)),
-              updatedAt: Value(_ms(now)),
-            ),
-          );
-          await _log(child.id, 'upsert', null, now);
+    // FR-4.1: распространение на активных потомков. Дедлайн поджимается
+    // только если он позже новой границы (или отсутствует = наследуется);
+    // проект перезаписывается у всего поддерева.
+    final bound = effective.scheduledAt ?? effective.deadline;
+    if (bound != null || effective.projectId != null) {
+      final all = await _allTasks();
+      final descendants = descendantsOf(effective.id, all)
+          .where((d) => d.status == TaskStatus.active);
+      for (final d in descendants) {
+        DateTime? newDeadline = d.deadline;
+        var changed = false;
+        if (bound != null && d.scheduledAt == null) {
+          if (d.deadline == null || d.deadline!.isAfter(bound)) {
+            newDeadline = bound;
+            changed = true;
+          }
         }
+        final newProject = (effective.projectId != null &&
+                d.projectId != effective.projectId)
+            ? effective.projectId
+            : d.projectId;
+        if (newProject != d.projectId) changed = true;
+        if (!changed) continue;
+        await (db.update(db.tasks)..where((x) => x.id.equals(d.id))).write(
+          TasksCompanion(
+            deadline: Value(newDeadline != null ? _ms(newDeadline) : null),
+            projectId: Value(newProject),
+            updatedAt: Value(_ms(now)),
+          ),
+        );
+        await _log(d.id, 'upsert', null, now);
       }
     }
     _writes.notify();

@@ -72,8 +72,8 @@ void main() {
 
     test('положительный offset выводит задачу выше более приоритетной', () {
       final plain = task('a', priority: 5);
-      final raised = task('b', priority: 1).applyBoost(
-          100, now.add(const Duration(hours: 3)));
+      final raised = task('b', priority: 1)
+          .applyBoost(100, now.add(const Duration(hours: 3)));
       final queue = focusQueue([plain, raised], now);
       expect(queue.first.id, 'b');
     });
@@ -97,10 +97,47 @@ void main() {
     test('наступившее событие выше задачи с бустом', () {
       final raised = task('a', priority: 5)
           .applyBoost(500, now.add(const Duration(hours: 3)));
-      final event = task('e',
-          scheduledAt: now.add(const Duration(minutes: 30)));
+      // FR-5.1: окно по умолчанию = окну напоминания (15 минут).
+      final event =
+          task('e', scheduledAt: now.add(const Duration(minutes: 10)));
       final queue = focusQueue([raised, event], now);
       expect(queue.first.id, 'e');
+    });
+
+    test('FR-5.1: у события приоритет и трудоёмкость не влияют на скоринг', () {
+      final a =
+          task('a', priority: 5, effort: 1, scheduledAt: DateTime(2026, 12, 1));
+      final b =
+          task('b', priority: 1, effort: 5, scheduledAt: DateTime(2026, 12, 1));
+      expect(scoreOf(a, now), scoreOf(b, now));
+    });
+
+    test('FR-5.1: события вне окна ранжируются по времени начала', () {
+      final later = task('a',
+          scheduledAt: DateTime(2026, 12, 2, 12),
+          createdAt: DateTime(2026, 1, 1));
+      final earlier = task('b',
+          scheduledAt: DateTime(2026, 12, 1, 12),
+          createdAt: DateTime(2026, 11, 1));
+      final queue = focusQueue([later, earlier], now);
+      expect(queue.first.id, 'b');
+    });
+
+    test('FR-5.2: событие на весь день — в фокус-окне весь свой день', () {
+      final event = TaskItem(
+        id: 'e',
+        title: 'На весь день',
+        scheduledAt: DateTime(2026, 11, 11),
+        allDay: true,
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+      );
+      expect(inEventWindow(event, now, const FocusConfig()), isTrue);
+      expect(
+        inEventWindow(
+            event, now.add(const Duration(days: 1)), const FocusConfig()),
+        isFalse,
+      );
     });
 
     test('выполненные задачи исключаются из очереди', () {
