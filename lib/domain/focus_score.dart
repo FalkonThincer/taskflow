@@ -1,10 +1,12 @@
+import 'dart:math' as math;
+
 import 'models.dart';
 
 /// Конфигурация формулы фокуса (FR-6). Все коэффициенты редактируемы
 /// пользователем в настройках.
 class FocusConfig {
   final double priorityWeight; // 10
-  final double urgencyWeight; // 25
+  final double urgencyFactor; // 1
   final double ageBonusPerDay; // 0.1
   final double ageBonusCap; // 5
   final double effortPenaltyPerPoint; // 1
@@ -16,7 +18,7 @@ class FocusConfig {
 
   const FocusConfig({
     this.priorityWeight = 10,
-    this.urgencyWeight = 25,
+    this.urgencyFactor = 1,
     this.ageBonusPerDay = 0.1,
     this.ageBonusCap = 5,
     this.effortPenaltyPerPoint = 1,
@@ -31,19 +33,15 @@ const double focusSnoozeOffset = -1000;
 /// Конец текущих суток — срок действия ручного смещения (буст/дебуст).
 DateTime endOfDay(DateTime now) => DateTime(now.year, now.month, now.day + 1);
 
-/// Нелинейная срочность по близости дедлайна (таблица ARCHITECTURE.md, FR-6).
+/// Непрерывная экспоненциальная срочность (ARCHITECTURE.md, FR-6).
+/// За 30 суток до срока равна 1, дальше плавно стремится к нулю, ближе —
+/// растёт. Ограничение показателя не даёт просрочке расти бесконечно.
 double urgency(DateTime? deadline, DateTime now) {
   if (deadline == null) return 0;
-  final delta = deadline.difference(now);
-  if (delta.isNegative) {
-    final overdueDays = (-delta.inHours / 24).floor();
-    return (1.0 + 0.1 * overdueDays).clamp(1.0, 1.5);
-  }
-  if (delta.inHours <= 24) return 0.9;
-  if (delta.inHours <= 48) return 0.7;
-  if (delta.inDays <= 7) return 0.4;
-  if (delta.inDays <= 30) return 0.15;
-  return 0;
+  final days =
+      deadline.difference(now).inMicroseconds / Duration.microsecondsPerDay;
+  final exponent = math.min(40.0, 30.0 - days);
+  return math.pow(1.1, exponent).toDouble();
 }
 
 double ageBonus(DateTime createdAt, DateTime now, FocusConfig cfg) {
@@ -72,7 +70,7 @@ double baseScoreOf(TaskItem t, DateTime now,
     [FocusConfig cfg = const FocusConfig()]) {
   if (t.isEvent) return 0;
   return cfg.priorityWeight * t.priority +
-      cfg.urgencyWeight * urgency(t.deadline, now) -
+      cfg.urgencyFactor * urgency(t.deadline, now) -
       cfg.effortPenaltyPerPoint * t.effort;
 }
 

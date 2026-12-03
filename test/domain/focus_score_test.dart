@@ -47,11 +47,29 @@ void main() {
       expect(scoreOf(near, now), greaterThan(scoreOf(far, now)));
     });
 
-    test('просроченный дедлайн даёт максимальную срочность', () {
-      expect(urgency(now.subtract(const Duration(days: 1)), now),
-          greaterThan(1.0));
-      expect(urgency(now.add(const Duration(hours: 10)), now), 0.9);
-      expect(urgency(now.add(const Duration(days: 60)), now), 0);
+    test('срочность экспоненциальна, без дедлайна равна нулю', () {
+      expect(urgency(null, now), 0);
+      expect(
+          urgency(now.add(const Duration(days: 30)), now), closeTo(1, 1e-12));
+      expect(urgency(now.add(const Duration(days: 24)), now),
+          closeTo(1.771561, 1e-9));
+      expect(urgency(now.add(const Duration(days: 60)), now), lessThan(0.06));
+      expect(urgency(now.add(const Duration(hours: 10)), now),
+          greaterThan(urgency(now.add(const Duration(days: 30)), now)));
+    });
+
+    test('просрочка ограничена после десяти суток', () {
+      final tenDays = urgency(now.subtract(const Duration(days: 10)), now);
+      expect(tenDays, closeTo(45.259255568, 1e-9));
+      expect(urgency(now.subtract(const Duration(days: 30)), now), tenDays);
+    });
+
+    test('на прежних границах диапазонов нет скачков срочности', () {
+      for (final days in [30, 7, 2, 1]) {
+        final before = urgency(now.add(Duration(days: days, seconds: -1)), now);
+        final after = urgency(now.add(Duration(days: days, seconds: 1)), now);
+        expect((before - after).abs(), lessThan(0.0001));
+      }
     });
   });
 
@@ -113,11 +131,14 @@ void main() {
     });
 
     test('FR-6: при равном основном скоринге ранний дедлайн выше возраста', () {
+      // Обе задачи попали на плато просрочки, поэтому primary совпадает.
+      // У задачи с поздним дедлайном возрастной бонус больше, но дедлайн
+      // как тай-брейкер всё равно срабатывает раньше возраста.
       final laterDeadline = task('later-deadline',
-          deadline: now.add(const Duration(hours: 10)),
+          deadline: now.subtract(const Duration(days: 11)),
           createdAt: DateTime(2026, 1, 1));
       final earlierDeadline = task('earlier-deadline',
-          deadline: now.add(const Duration(hours: 5)),
+          deadline: now.subtract(const Duration(days: 20)),
           createdAt: DateTime(2026, 11, 1));
       expect(
           primaryScore(laterDeadline, now), primaryScore(earlierDeadline, now));
@@ -125,6 +146,20 @@ void main() {
           greaterThan(effectiveScore(earlierDeadline, now)));
       final queue = focusQueue([earlierDeadline, laterDeadline], now);
       expect(queue.first.id, 'earlier-deadline');
+    });
+
+    test('дальний дедлайн не перевешивает меньшую трудоёмкость, ближний — да',
+        () {
+      final easy = task('easy', priority: 3, effort: 1);
+      final heavy = task('heavy',
+          priority: 3, effort: 4, deadline: now.add(const Duration(days: 24)));
+      var queue = focusQueue([heavy, easy], now);
+      expect(queue.first.id, 'easy');
+
+      final approaching =
+          heavy.copyWith(deadline: () => now.add(const Duration(days: 7)));
+      queue = focusQueue([approaching, easy], now);
+      expect(queue.first.id, 'heavy');
     });
 
     test('FR-6: ручное смещение может переставить задачи с разными дедлайнами',

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../app/tray.dart';
 import '../../data/battery_optimization.dart';
@@ -13,6 +14,9 @@ import '../../ui/format.dart';
 import 'api_section.dart';
 import 'db_dir_dialog.dart';
 
+final _packageInfoProvider =
+    FutureProvider<PackageInfo>((ref) => PackageInfo.fromPlatform());
+
 /// Настройки (FR-6, FR-8, FR-10): уведомления, формула фокуса,
 /// файл данных (FR-10), API (FR-11).
 class SettingsPage extends ConsumerWidget {
@@ -23,6 +27,7 @@ class SettingsPage extends ConsumerWidget {
     final settings = ref.watch(settingsProvider).value ?? const {};
     final cfg = ref.watch(focusConfigProvider);
     final repo = ref.read(settingsRepositoryProvider);
+    final packageInfo = ref.watch(_packageInfoProvider);
 
     final notificationsEnabled = settings['notifications_enabled'] != '0';
     final dailyMinutes =
@@ -32,20 +37,36 @@ class SettingsPage extends ConsumerWidget {
       appBar: AppBar(title: const Text('Настройки')),
       body: ListView(
         children: [
+          Card(
+            margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            elevation: 0,
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            child: ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: const Text('TaskFlow'),
+              subtitle: Text(
+                packageInfo.when(
+                  data: (info) => info.buildNumber.isEmpty
+                      ? 'Версия ${info.version}'
+                      : 'Версия ${info.version} (сборка ${info.buildNumber})',
+                  loading: () => 'Версия загружается…',
+                  error: (error, stackTrace) => 'Версия недоступна',
+                ),
+              ),
+            ),
+          ),
           const _SectionHeader('Уведомления'),
           SwitchListTile(
             secondary: const Icon(Icons.notifications_outlined),
             title: const Text('Уведомления включены'),
             subtitle: const Text('События (за 15 мин), дедлайны (за сутки)'),
             value: notificationsEnabled,
-            onChanged: (v) =>
-                repo.set('notifications_enabled', v ? '1' : '0'),
+            onChanged: (v) => repo.set('notifications_enabled', v ? '1' : '0'),
           ),
           ListTile(
             leading: const Icon(Icons.star_outline),
             title: const Text('Ежедневное уведомление о фокус-задаче'),
-            subtitle:
-                Text('В ${_fmtTime(dailyMinutes)} — «Ваша задача дня»'),
+            subtitle: Text('В ${_fmtTime(dailyMinutes)} — «Ваша задача дня»'),
             onTap: () async {
               final picked = await showTimePicker(
                 context: context,
@@ -61,7 +82,8 @@ class SettingsPage extends ConsumerWidget {
           ListTile(
             leading: const Icon(Icons.bug_report_outlined),
             title: const Text('Проверить уведомления'),
-            subtitle: const Text('Пробное уведомление + состояние планировщика'),
+            subtitle:
+                const Text('Пробное уведомление + состояние планировщика'),
             onTap: () => _diagnoseNotifications(context, ref),
           ),
           if (Platform.isAndroid) const _AndroidNotificationHealth(),
@@ -71,8 +93,7 @@ class SettingsPage extends ConsumerWidget {
             title: const Text('Напоминание о событии'),
             subtitle: const Text('За сколько минут до начала'),
             trailing: DropdownButton<int>(
-              value:
-                  int.tryParse(settings['event_reminder_min'] ?? '') ?? 15,
+              value: int.tryParse(settings['event_reminder_min'] ?? '') ?? 15,
               items: const [
                 DropdownMenuItem(value: 5, child: Text('за 5 мин')),
                 DropdownMenuItem(value: 10, child: Text('за 10 мин')),
@@ -80,8 +101,7 @@ class SettingsPage extends ConsumerWidget {
                 DropdownMenuItem(value: 30, child: Text('за 30 мин')),
                 DropdownMenuItem(value: 60, child: Text('за час')),
               ],
-              onChanged: (v) =>
-                  repo.set('event_reminder_min', '${v ?? 15}'),
+              onChanged: (v) => repo.set('event_reminder_min', '${v ?? 15}'),
             ),
           ),
           ListTile(
@@ -89,8 +109,7 @@ class SettingsPage extends ConsumerWidget {
             title: const Text('Напоминание о дедлайне'),
             subtitle: const Text('За сколько часов до срока'),
             trailing: DropdownButton<int>(
-              value:
-                  int.tryParse(settings['deadline_reminder_h'] ?? '') ?? 24,
+              value: int.tryParse(settings['deadline_reminder_h'] ?? '') ?? 24,
               items: const [
                 DropdownMenuItem(value: 1, child: Text('за 1 ч')),
                 DropdownMenuItem(value: 3, child: Text('за 3 ч')),
@@ -99,8 +118,7 @@ class SettingsPage extends ConsumerWidget {
                 DropdownMenuItem(value: 24, child: Text('за сутки')),
                 DropdownMenuItem(value: 48, child: Text('за 2 суток')),
               ],
-              onChanged: (v) =>
-                  repo.set('deadline_reminder_h', '${v ?? 24}'),
+              onChanged: (v) => repo.set('deadline_reminder_h', '${v ?? 24}'),
             ),
           ),
           const Divider(),
@@ -116,12 +134,13 @@ class SettingsPage extends ConsumerWidget {
           ),
           _SliderSetting(
             icon: Icons.timer_outlined,
-            label: 'Вес срочности (дедлайн)',
-            value: cfg.urgencyWeight,
+            label: 'Коэффициент срочности',
+            value: cfg.urgencyFactor,
             min: 0,
-            max: 60,
+            max: 3,
+            divisions: 30,
             onSaved: (v) =>
-                repo.set('focus_urgency_weight', v.toStringAsFixed(1)),
+                repo.set('focus_urgency_factor', v.toStringAsFixed(1)),
           ),
           _SliderSetting(
             icon: Icons.fitness_center,
@@ -157,17 +176,15 @@ class SettingsPage extends ConsumerWidget {
             subtitle: const Text(
                 'Окончательно удалять выполненные задачи старше N дней'),
             trailing: DropdownButton<int>(
-              value: int.tryParse(
-                      settings['archive_autoclean_days'] ?? '') ??
-                  0,
+              value:
+                  int.tryParse(settings['archive_autoclean_days'] ?? '') ?? 0,
               items: const [
                 DropdownMenuItem(value: 0, child: Text('Выкл')),
                 DropdownMenuItem(value: 7, child: Text('7 дн')),
                 DropdownMenuItem(value: 30, child: Text('30 дн')),
                 DropdownMenuItem(value: 90, child: Text('90 дн')),
               ],
-              onChanged: (v) =>
-                  repo.set('archive_autoclean_days', '${v ?? 0}'),
+              onChanged: (v) => repo.set('archive_autoclean_days', '${v ?? 0}'),
             ),
           ),
           const Divider(),
@@ -353,7 +370,8 @@ class _DbFileSectionState extends ConsumerState<_DbFileSection> {
         ListTile(
           leading: const Icon(Icons.restore),
           title: const Text('Восстановить из резервной копии'),
-          subtitle: const Text('Текущие данные будут заменены выбранной копией'),
+          subtitle:
+              const Text('Текущие данные будут заменены выбранной копией'),
           onTap: () => _restore(sync),
         ),
         ListTile(
@@ -462,7 +480,10 @@ class _DbFileSectionState extends ConsumerState<_DbFileSection> {
     if (confirmed != true || !mounted) return;
     try {
       await sync.restoreFromBackup(chosen);
-      if (mounted) setState(() => _status = 'Восстановлено из ${chosen.uri.pathSegments.last}');
+      if (mounted) {
+        setState(
+            () => _status = 'Восстановлено из ${chosen.uri.pathSegments.last}');
+      }
     } catch (e) {
       if (mounted) setState(() => _status = 'Ошибка восстановления: $e');
     }
@@ -493,6 +514,7 @@ class _SliderSetting extends StatefulWidget {
   final double value;
   final double min;
   final double max;
+  final int? divisions;
   final ValueChanged<double> onSaved;
 
   const _SliderSetting({
@@ -501,6 +523,7 @@ class _SliderSetting extends StatefulWidget {
     required this.value,
     required this.min,
     required this.max,
+    this.divisions,
     required this.onSaved,
   });
 
@@ -520,6 +543,7 @@ class _SliderSettingState extends State<_SliderSetting> {
         value: _value,
         min: widget.min,
         max: widget.max,
+        divisions: widget.divisions,
         onChanged: (v) => setState(() => _value = v),
         onChangeEnd: widget.onSaved,
       ),

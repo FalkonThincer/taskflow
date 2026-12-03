@@ -126,17 +126,30 @@ class SettingsRepository {
 }
 
 /// Конфигурация формулы фокуса из настроек (FR-6).
-final focusConfigProvider = Provider<FocusConfig>((ref) {
-  final s = ref.watch(settingsProvider).value ?? const <String, String>{};
-  double d(String key, double def) => double.tryParse(s[key] ?? '') ?? def;
+FocusConfig focusConfigFromSettings(Map<String, String> settings) {
+  double value(String key, double fallback) =>
+      double.tryParse(settings[key] ?? '') ?? fallback;
+  final configuredFactor =
+      double.tryParse(settings['focus_urgency_factor'] ?? '');
+  final legacyWeight = double.tryParse(settings['focus_urgency_weight'] ?? '');
+  // Старый вес 25 соответствует экспоненциальному коэффициенту 1.
+  // Новый ключ имеет приоритет; старый остаётся только для совместимости.
+  final urgencyFactor =
+      configuredFactor ?? (legacyWeight == null ? 1.0 : legacyWeight / 25);
   return FocusConfig(
-    priorityWeight: d('focus_priority_weight', 10),
-    urgencyWeight: d('focus_urgency_weight', 25),
-    effortPenaltyPerPoint: d('focus_effort_penalty', 1),
+    priorityWeight: value('focus_priority_weight', 10),
+    urgencyFactor: urgencyFactor,
+    effortPenaltyPerPoint: value('focus_effort_penalty', 1),
     // FR-5.1: событие выходит в фокус одновременно с напоминанием о нём.
-    eventBoostWindow:
-        Duration(minutes: int.tryParse(s['event_reminder_min'] ?? '') ?? 15),
+    eventBoostWindow: Duration(
+        minutes: int.tryParse(settings['event_reminder_min'] ?? '') ?? 15),
   );
+}
+
+final focusConfigProvider = Provider<FocusConfig>((ref) {
+  final settings =
+      ref.watch(settingsProvider).value ?? const <String, String>{};
+  return focusConfigFromSettings(settings);
 });
 
 /// Фокус-задача общего пула — вершина фокус-очереди (FR-6).

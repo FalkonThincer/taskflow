@@ -47,8 +47,7 @@ class ApiServer {
 
   // ---------------------------------------------------------------- config
 
-  bool get enabled =>
-      _ref.read(sharedPrefsProvider).getBool(kEnabled) ?? false;
+  bool get enabled => _ref.read(sharedPrefsProvider).getBool(kEnabled) ?? false;
 
   int get configuredPort =>
       _ref.read(sharedPrefsProvider).getInt(kPort) ?? defaultPort;
@@ -88,8 +87,8 @@ class ApiServer {
     await stop();
     if (!enabled) return;
     try {
-      final server = await HttpServer.bind(
-          InternetAddress.loopbackIPv4, configuredPort);
+      final server =
+          await HttpServer.bind(InternetAddress.loopbackIPv4, configuredPort);
       _server = server;
       lastError = null;
       debugPrint('[api] слушаю http://127.0.0.1:${server.port}');
@@ -134,7 +133,8 @@ class ApiServer {
       return _json(req, 200, {'ok': true, 'app': 'taskflow'});
     }
     if (!_authorized(req)) {
-      return _json(req, 401, {'error': 'Требуется Authorization: Bearer <token>'});
+      return _json(
+          req, 401, {'error': 'Требуется Authorization: Bearer <token>'});
     }
 
     if (method == 'POST' && path == '/mcp') return _handleMcp(req);
@@ -169,16 +169,13 @@ class ApiServer {
       notes: body['notes'] as String? ?? '',
       priority: _intOr(body['priority']) ?? parsed.priority ?? 3,
       effort: _intOr(body['effort']) ?? parsed.effort ?? 3,
-      deadline:
-          _dateOr(body['deadline']) ?? parsed.deadline,
-      scheduledAt:
-          _dateOr(body['scheduledAt']) ?? parsed.scheduledAt,
+      deadline: _dateOr(body['deadline']) ?? parsed.deadline,
+      scheduledAt: _dateOr(body['scheduledAt']) ?? parsed.scheduledAt,
       projectName: body['project'] as String? ?? parsed.project,
       parentId: body['parentId'] as String?,
       tagNames: [
         ...parsed.tags,
-        if (body['tags'] is List)
-          ...(body['tags'] as List).whereType<String>(),
+        if (body['tags'] is List) ...(body['tags'] as List).whereType<String>(),
       ],
     );
     // durationMin в createTask не входит — применяем отдельным обновлением.
@@ -187,8 +184,7 @@ class ApiServer {
       final all = await _repo.getAll();
       final matches = all.where((t) => t.id == id);
       if (matches.isNotEmpty) {
-        await _repo.updateTask(
-            matches.first.copyWith(durationMin: durationMin),
+        await _repo.updateTask(matches.first.copyWith(durationMin: durationMin),
             tagNames: null);
       }
     }
@@ -216,14 +212,9 @@ class ApiServer {
     final active = all.where((t) => t.status == TaskStatus.active).toList();
     // Та же формула и коэффициенты, что в UI (FR-6).
     final settingsRows = await _repo.db.select(_repo.db.settings).get();
-    final s = {for (final r in settingsRows) r.key: r.value};
-    double d(String key, double def) => double.tryParse(s[key] ?? '') ?? def;
+    final settings = {for (final r in settingsRows) r.key: r.value};
     final queue = focusQueue(active, DateTime.now(),
-        cfg: FocusConfig(
-          priorityWeight: d('focus_priority_weight', 10),
-          urgencyWeight: d('focus_urgency_weight', 25),
-          effortPenaltyPerPoint: d('focus_effort_penalty', 1),
-        ));
+        cfg: focusConfigFromSettings(settings));
     return queue.isEmpty ? null : queue.first;
   }
 
@@ -337,11 +328,9 @@ class ApiServer {
       return req.response.close();
     }
     if (error != null) {
-      return _json(req, 200,
-          {'jsonrpc': '2.0', 'id': id, 'error': error});
+      return _json(req, 200, {'jsonrpc': '2.0', 'id': id, 'error': error});
     }
-    return _json(req, 200,
-        {'jsonrpc': '2.0', 'id': id, 'result': result});
+    return _json(req, 200, {'jsonrpc': '2.0', 'id': id, 'result': result});
   }
 
   Map<String, Object?> _rpcErrorBody(int code, String message) =>
@@ -362,15 +351,13 @@ class ApiServer {
             throw ArgumentError('Поле title обязательно');
           }
           final id = await _repo.createTask(
-            title: parsed.title.isEmpty
-                ? '${args['title']}'.trim()
-                : parsed.title,
+            title:
+                parsed.title.isEmpty ? '${args['title']}'.trim() : parsed.title,
             notes: args['notes'] as String? ?? '',
             priority: _intOr(args['priority']) ?? parsed.priority ?? 3,
             effort: _intOr(args['effort']) ?? parsed.effort ?? 3,
             deadline: _dateOr(args['deadline']) ?? parsed.deadline,
-            scheduledAt:
-                _dateOr(args['scheduledAt']) ?? parsed.scheduledAt,
+            scheduledAt: _dateOr(args['scheduledAt']) ?? parsed.scheduledAt,
             projectName: args['project'] as String? ?? parsed.project,
             parentId: args['parentId'] as String?,
             tagNames: [
@@ -421,7 +408,10 @@ class ApiServer {
 
   Map<String, Object?> _toolResult(Map<String, Object?> payload) => {
         'content': [
-          {'type': 'text', 'text': const JsonEncoder.withIndent('  ').convert(payload)},
+          {
+            'type': 'text',
+            'text': const JsonEncoder.withIndent('  ').convert(payload)
+          },
         ],
       };
 

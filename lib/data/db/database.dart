@@ -168,8 +168,19 @@ class AppDatabase extends _$AppDatabase {
           }
           // v5 → v6 (FR-12): правило повторения задачи/события.
           if (from < 6) {
-            await migrator.addColumn(tasks, tasks.recurrenceUnit);
-            await migrator.addColumn(tasks, tasks.recurrenceInterval);
+            // Файл мог прийти по синхронизации с уже добавленными колонками,
+            // но старым user_version (например, после прерванной миграции).
+            // Сверяемся с фактической схемой и не добавляем их повторно.
+            final columns =
+                await customSelect('PRAGMA table_info(tasks)').get();
+            bool hasColumn(String name) =>
+                columns.any((row) => row.data['name'] == name);
+            if (!hasColumn('recurrence_unit')) {
+              await migrator.addColumn(tasks, tasks.recurrenceUnit);
+            }
+            if (!hasColumn('recurrence_interval')) {
+              await migrator.addColumn(tasks, tasks.recurrenceInterval);
+            }
           }
         },
       );
