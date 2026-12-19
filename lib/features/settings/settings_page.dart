@@ -167,6 +167,24 @@ class SettingsPage extends ConsumerWidget {
               },
             ),
           ],
+          if (Platform.isAndroid) ...[
+            const Divider(),
+            const _SectionHeader('Виджет Android'),
+            _SliderSetting(
+              icon: Icons.widgets_outlined,
+              label: 'Непрозрачность фона, %',
+              value:
+                  (int.tryParse(settings['widget_background_opacity'] ?? '') ??
+                          85)
+                      .clamp(40, 100)
+                      .toDouble(),
+              min: 40,
+              max: 100,
+              divisions: 12,
+              onSaved: (v) =>
+                  repo.set('widget_background_opacity', '${v.round()}'),
+            ),
+          ],
           const Divider(),
           const _SectionHeader('Данные'),
           const _DbFileSection(),

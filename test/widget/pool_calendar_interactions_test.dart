@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:table_calendar/table_calendar.dart';
+import 'package:taskflow/app/app.dart';
 import 'package:taskflow/data/tasks_repository.dart';
 import 'package:taskflow/domain/models.dart';
 import 'package:taskflow/features/calendar/calendar_page.dart';
@@ -59,7 +60,10 @@ void main() {
   Future<void> pumpPage(WidgetTester tester, Widget page) async {
     await tester.pumpWidget(UncontrolledProviderScope(
       container: container,
-      child: MaterialApp(home: page),
+      child: MaterialApp(
+        theme: buildTaskflowTheme(Brightness.light),
+        home: page,
+      ),
     ));
     await settle(tester);
   }
@@ -113,7 +117,8 @@ void main() {
     });
   });
 
-  testWidgets('AppBar пула сохраняет цвет фона при прокрутке', (tester) async {
+  testWidgets('AppBar из общей темы сохраняет цвет при прокрутке',
+      (tester) async {
     await tester.runAsync(() async {
       for (var i = 0; i < 30; i++) {
         await repo.createTask(title: 'Задача $i');
@@ -121,10 +126,10 @@ void main() {
       await pumpPage(tester, const PoolView(config: PoolConfig.inbox()));
 
       final context = tester.element(find.byType(AppBar));
-      final surface = Theme.of(context).colorScheme.surface;
-      final appBar = tester.widget<AppBar>(find.byType(AppBar));
-      expect(appBar.backgroundColor, surface);
-      expect(appBar.scrolledUnderElevation, 0);
+      final theme = Theme.of(context);
+      final surface = theme.colorScheme.surface;
+      expect(theme.appBarTheme.backgroundColor, surface);
+      expect(theme.appBarTheme.scrolledUnderElevation, 0);
 
       Material appBarMaterial() => tester.widget<Material>(find
           .descendant(

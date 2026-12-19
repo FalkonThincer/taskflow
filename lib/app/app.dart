@@ -9,6 +9,25 @@ import '../data/tasks_repository.dart';
 import '../data/widget_updater.dart';
 import 'router.dart';
 
+/// Единая тема приложения. Явный фон AppBar нужен глобально: в Material 3
+/// при scrolledUnder Flutter иначе подставляет surfaceContainer даже с
+/// нулевым elevation и прозрачным tint.
+ThemeData buildTaskflowTheme(Brightness brightness) {
+  final colorScheme = ColorScheme.fromSeed(
+    seedColor: Colors.indigo,
+    brightness: brightness,
+  );
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: colorScheme,
+    appBarTheme: AppBarTheme(
+      backgroundColor: colorScheme.surface,
+      scrolledUnderElevation: 0,
+      surfaceTintColor: Colors.transparent,
+    ),
+  );
+}
+
 class TaskflowApp extends ConsumerStatefulWidget {
   const TaskflowApp({super.key});
 
@@ -49,7 +68,8 @@ class _TaskflowAppState extends ConsumerState<TaskflowApp>
 
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(settingsProvider).value ?? const <String, String>{};
+    final settings =
+        ref.watch(settingsProvider).value ?? const <String, String>{};
     final isDesktop =
         Platform.isWindows || Platform.isLinux || Platform.isMacOS;
     // Тестовый режим (§5.4): телефонная рамка на десктопе, чтобы ловить
@@ -63,15 +83,8 @@ class _TaskflowAppState extends ConsumerState<TaskflowApp>
     return MaterialApp.router(
       title: 'TaskFlow',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorSchemeSeed: Colors.indigo,
-      ),
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        colorSchemeSeed: Colors.indigo,
-        brightness: Brightness.dark,
-      ),
+      theme: buildTaskflowTheme(Brightness.light),
+      darkTheme: buildTaskflowTheme(Brightness.dark),
       routerConfig: appRouter,
       builder: (context, child) {
         // Пересчёт расписания уведомлений при любых изменениях (FR-8).
@@ -134,17 +147,39 @@ class NotificationSync extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     ref.listen(activeTasksProvider, (_, __) => _reschedule(ref));
     ref.listen(settingsProvider, (_, __) => _reschedule(ref));
-    // Виджет рабочего стола (Android): следим за фокус-задачей.
-    ref.listen(focusTaskProvider, (_, next) =>
-        WidgetUpdater.updateFocusTitle(next?.title));
+    // Виджет зависит ещё и от названия проекта, которое может измениться
+    // без изменения самой задачи.
+    ref.listen(focusTaskProvider, (_, __) => _updateWidget(ref));
+    ref.listen(projectsProvider, (_, __) => _updateWidget(ref));
     return child;
   }
 
   void _reschedule(WidgetRef ref) {
     final tasks = ref.read(activeTasksProvider).value ?? const [];
-    final settings = ref.read(settingsProvider).value ?? const <String, String>{};
+    final settings =
+        ref.read(settingsProvider).value ?? const <String, String>{};
     ref.read(notificationServiceProvider).reschedule(tasks, settings);
-    // Заодно обновляем виджет рабочего стола (Android) — те же триггеры.
-    WidgetUpdater.updateFocusTitle(ref.read(focusTaskProvider)?.title);
+    _updateWidget(ref);
+  }
+
+  void _updateWidget(WidgetRef ref) {
+    final task = ref.read(focusTaskProvider);
+    final projects = ref.read(projectsProvider).value ?? const [];
+    String? projectName;
+    if (task != null) {
+      for (final project in projects) {
+        if (project.id == task.projectId) {
+          projectName = project.name;
+          break;
+        }
+      }
+    }
+    final settings =
+        ref.read(settingsProvider).value ?? const <String, String>{};
+    WidgetUpdater.updateFocus(
+      task,
+      projectName: projectName,
+      backgroundOpacity: widgetBackgroundOpacityFromSettings(settings),
+    );
   }
 }
