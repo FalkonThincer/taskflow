@@ -70,6 +70,13 @@ void main() {
     }
   });
 
+  test('выключение API очищает предыдущую ошибку запуска', () async {
+    api.lastError = 'Прежняя ошибка запуска';
+    await api.setEnabled(false);
+    expect(api.isRunning, isFalse);
+    expect(api.lastError, isNull);
+  });
+
   test('запросы без токена отклоняются с 401', () async {
     final resp = await call('GET', '/v1/tasks', auth: false);
     expect(resp['__status'], 401);

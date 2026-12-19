@@ -87,6 +87,7 @@ class ApiServer {
   /// Применить конфигурацию: запустить/перезапустить/остановить сервер.
   Future<void> applyConfig() async {
     await stop();
+    lastError = null;
     if (!enabled) return;
     try {
       final server =

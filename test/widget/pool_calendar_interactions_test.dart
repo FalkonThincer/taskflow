@@ -113,6 +113,34 @@ void main() {
     });
   });
 
+  testWidgets('AppBar пула сохраняет цвет фона при прокрутке', (tester) async {
+    await tester.runAsync(() async {
+      for (var i = 0; i < 30; i++) {
+        await repo.createTask(title: 'Задача $i');
+      }
+      await pumpPage(tester, const PoolView(config: PoolConfig.inbox()));
+
+      final context = tester.element(find.byType(AppBar));
+      final surface = Theme.of(context).colorScheme.surface;
+      final appBar = tester.widget<AppBar>(find.byType(AppBar));
+      expect(appBar.backgroundColor, surface);
+      expect(appBar.scrolledUnderElevation, 0);
+
+      Material appBarMaterial() => tester.widget<Material>(find
+          .descendant(
+            of: find.byType(AppBar),
+            matching: find.byType(Material),
+          )
+          .first);
+      expect(appBarMaterial().color, surface);
+
+      await tester.drag(
+          find.byType(ReorderableListView), const Offset(0, -300));
+      await tester.pump();
+      expect(appBarMaterial().color, surface);
+    });
+  });
+
   testWidgets('календарная неделя начинается с понедельника', (tester) async {
     await tester.runAsync(() async {
       await initializeDateFormatting('ru_RU');

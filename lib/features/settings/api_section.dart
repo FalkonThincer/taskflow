@@ -110,8 +110,8 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
             child: Text(
               'REST: POST /v1/tasks · GET /v1/tasks · GET /v1/focus · '
               'POST /v1/tasks/{id}/done\n'
-              'MCP: POST /mcp (JSON-RPC: add_task, list_tasks, get_focus, '
-              'complete_task)\n'
+              'MCP: POST /mcp (JSON-RPC: add_task, update_task, list_tasks, '
+              'get_focus, complete_task)\n'
               'Авторизация: заголовок Authorization: Bearer <токен>',
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),

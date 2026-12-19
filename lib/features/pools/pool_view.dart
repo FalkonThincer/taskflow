@@ -104,7 +104,10 @@ class _PoolViewState extends ConsumerState<PoolView> {
     return Scaffold(
       appBar: AppBar(
         title: Text(title),
-        // Не меняем оттенок заголовка, когда список уходит под AppBar.
+        // В Material 3 при scrolledUnder Flutter отдельно подставляет
+        // surfaceContainer, даже с нулевым elevation и прозрачным tint.
+        // Явный фон сохраняет один цвет заголовка в обоих состояниях.
+        backgroundColor: Theme.of(context).colorScheme.surface,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
         actions: [
