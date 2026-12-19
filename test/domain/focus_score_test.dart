@@ -47,8 +47,8 @@ void main() {
       expect(scoreOf(near, now), greaterThan(scoreOf(far, now)));
     });
 
-    test('срочность экспоненциальна, без дедлайна равна нулю', () {
-      expect(urgency(null, now), 0);
+    test('срочность экспоненциальна, без дедлайна — нейтральный уровень', () {
+      expect(urgency(null, now), 1);
       expect(
           urgency(now.add(const Duration(days: 30)), now), closeTo(1, 1e-12));
       expect(urgency(now.add(const Duration(days: 24)), now),
@@ -160,6 +160,19 @@ void main() {
           heavy.copyWith(deadline: () => now.add(const Duration(days: 7)));
       queue = focusQueue([approaching, easy], now);
       expect(queue.first.id, 'heavy');
+    });
+
+    test('дальний дедлайн не обгоняет задачу без дедлайна', () {
+      final undated = task('undated');
+      final distant =
+          task('distant', deadline: now.add(const Duration(days: 60)));
+      final approaching =
+          task('approaching', deadline: now.add(const Duration(days: 7)));
+
+      expect(
+          primaryScore(undated, now), greaterThan(primaryScore(distant, now)));
+      expect(focusQueue([distant, undated], now).first.id, 'undated');
+      expect(focusQueue([approaching, undated], now).first.id, 'approaching');
     });
 
     test('FR-6: ручное смещение может переставить задачи с разными дедлайнами',

@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../../domain/focus_score.dart';
 import '../../domain/models.dart';
 import '../../domain/quick_parse.dart';
+import '../../domain/recurrence.dart';
 import '../tasks_repository.dart';
 
 /// Локальный HTTP API для внешних интеграций (ARCHITECTURE.md, FR-11).
@@ -19,8 +20,9 @@ import '../tasks_repository.dart';
 /// - REST: `POST /v1/tasks`, `GET /v1/tasks`, `GET /v1/focus`,
 ///   `POST /v1/tasks/{id}/done`;
 /// - MCP: `POST /mcp` — JSON-RPC 2.0 (initialize, tools/list, tools/call)
-///   с инструментами add_task, list_tasks, get_focus, complete_task.
-///   Stdio-транспорт при необходимости реализуется внешним адаптером.
+///   с инструментами add_task, update_task, list_tasks, get_focus,
+///   complete_task. Stdio-транспорт при необходимости реализуется внешним
+///   адаптером.
 final apiServerProvider = Provider<ApiServer>((ref) {
   final svc = ApiServer(ref);
   ref.onDispose(svc.dispose);
@@ -262,6 +264,47 @@ class ApiServer {
       },
     },
     {
+      'name': 'update_task',
+      'description': 'Частично обновить задачу по id. Незаданные поля '
+          'сохраняются. null очищает deadline, scheduledAt, project, '
+          'parentId и recurrenceUnit; tags заменяет список тегов целиком.',
+      'inputSchema': {
+        'type': 'object',
+        'properties': {
+          'id': {'type': 'string'},
+          'title': {'type': 'string'},
+          'notes': {'type': 'string'},
+          'priority': {'type': 'integer', 'minimum': 1, 'maximum': 5},
+          'effort': {'type': 'integer', 'minimum': 1, 'maximum': 5},
+          'deadline': {
+            'type': ['string', 'null'],
+            'format': 'date-time',
+          },
+          'scheduledAt': {
+            'type': ['string', 'null'],
+            'format': 'date-time',
+          },
+          'allDay': {'type': 'boolean'},
+          'project': {
+            'type': ['string', 'null']
+          },
+          'parentId': {
+            'type': ['string', 'null']
+          },
+          'tags': {
+            'type': 'array',
+            'items': {'type': 'string'},
+          },
+          'recurrenceUnit': {
+            'type': ['string', 'null'],
+            'enum': ['day', 'week', 'month', 'year', null],
+          },
+          'recurrenceInterval': {'type': 'integer', 'minimum': 1},
+        },
+        'required': ['id'],
+      },
+    },
+    {
       'name': 'list_tasks',
       'description': 'Список активных задач общего пула.',
       'inputSchema': {'type': 'object', 'properties': {}},
@@ -367,6 +410,9 @@ class ApiServer {
             ],
           );
           return _toolResult({'id': id});
+        case 'update_task':
+          final task = await _updateTask(args);
+          return _toolResult({'task': await _taskJson(task)});
         case 'list_tasks':
           final all = await _repo.getAll();
           final active =
@@ -416,6 +462,190 @@ class ApiServer {
       };
 
   // ---------------------------------------------------------------- helpers
+
+  /// Частичное обновление MCP: отсутствующие ключи сохраняют старые значения,
+  /// явный null/пустая строка очищает nullable-поля. Все доменные правила
+  /// (циклы, наследование, дедлайн/событие, повторения) выполняет репозиторий.
+  Future<TaskItem> _updateTask(Map<String, Object?> args) async {
+    final id = args['id'];
+    if (id is! String || id.trim().isEmpty) {
+      throw ArgumentError('Поле id обязательно');
+    }
+    const editableKeys = {
+      'title',
+      'notes',
+      'priority',
+      'effort',
+      'deadline',
+      'scheduledAt',
+      'allDay',
+      'project',
+      'parentId',
+      'tags',
+      'recurrenceUnit',
+      'recurrenceInterval',
+    };
+    if (!args.keys.any(editableKeys.contains)) {
+      throw ArgumentError('Не переданы поля для обновления');
+    }
+
+    final all = await _repo.getAll();
+    final matches = all.where((task) => task.id == id);
+    if (matches.isEmpty) throw ArgumentError('Задача не найдена: $id');
+    final current = matches.first;
+
+    int? intField(String key, int min, int max) {
+      if (!args.containsKey(key)) return null;
+      final value = _intOr(args[key]);
+      if (value == null || value < min || value > max) {
+        throw ArgumentError('Поле $key должно быть целым числом $min–$max');
+      }
+      return value;
+    }
+
+    DateTime? dateField(String key) {
+      final value = args[key];
+      if (value == null || (value is String && value.trim().isEmpty)) {
+        return null;
+      }
+      final parsed = _dateOr(value);
+      if (parsed == null) {
+        throw ArgumentError('Поле $key должно быть датой ISO 8601 или null');
+      }
+      return parsed;
+    }
+
+    var title = current.title;
+    if (args.containsKey('title')) {
+      final value = args['title'];
+      if (value is! String || value.trim().isEmpty) {
+        throw ArgumentError('Название задачи не может быть пустым');
+      }
+      title = value.trim();
+    }
+    var notes = current.notes;
+    if (args.containsKey('notes')) {
+      final value = args['notes'];
+      if (value is! String) {
+        throw ArgumentError('Поле notes должно быть строкой');
+      }
+      notes = value;
+    }
+
+    var deadline = current.deadline;
+    var scheduledAt = current.scheduledAt;
+    if (args.containsKey('deadline')) {
+      deadline = dateField('deadline');
+      // Указание обычного дедлайна превращает событие в обычную задачу.
+      if (deadline != null && !args.containsKey('scheduledAt')) {
+        scheduledAt = null;
+      }
+    }
+    if (args.containsKey('scheduledAt')) {
+      scheduledAt = dateField('scheduledAt');
+      if (scheduledAt != null) deadline = null;
+    }
+    if (deadline != null && scheduledAt != null) {
+      throw ArgumentError('Дедлайн и начало события взаимоисключающи');
+    }
+
+    var allDay = current.allDay;
+    if (args.containsKey('allDay')) {
+      final value = args['allDay'];
+      if (value is! bool) {
+        throw ArgumentError('Поле allDay должно быть boolean');
+      }
+      allDay = value;
+    }
+
+    var parentId = current.parentId;
+    if (args.containsKey('parentId')) {
+      final value = args['parentId'];
+      if (value == null || (value is String && value.trim().isEmpty)) {
+        parentId = null;
+      } else if (value is String) {
+        parentId = value.trim();
+        if (parentId == id) {
+          throw ArgumentError('Задача не может быть родителем самой себя');
+        }
+        if (!all.any((task) => task.id == parentId)) {
+          throw ArgumentError('Родительская задача не найдена: $parentId');
+        }
+      } else {
+        throw ArgumentError('Поле parentId должно быть строкой или null');
+      }
+    }
+
+    var projectId = current.projectId;
+    if (args.containsKey('project')) {
+      final value = args['project'];
+      if (value == null || (value is String && value.trim().isEmpty)) {
+        projectId = null;
+      } else if (value is String) {
+        final name = value.trim();
+        final projects = await _repo.db.select(_repo.db.projects).get();
+        String? existingId;
+        for (final project in projects) {
+          if (project.name.toLowerCase() == name.toLowerCase()) {
+            existingId = project.id;
+            break;
+          }
+        }
+        projectId = existingId ?? await _repo.createProject(name);
+      } else {
+        throw ArgumentError('Поле project должно быть строкой или null');
+      }
+    }
+
+    List<String>? tagNames;
+    if (args.containsKey('tags')) {
+      final value = args['tags'];
+      if (value is! List || value.any((tag) => tag is! String)) {
+        throw ArgumentError('Поле tags должно быть массивом строк');
+      }
+      tagNames = value
+          .cast<String>()
+          .map((tag) => tag.trim())
+          .where((tag) => tag.isNotEmpty)
+          .toSet()
+          .toList();
+    }
+
+    var recurrenceUnit = current.recurrenceUnit;
+    if (args.containsKey('recurrenceUnit')) {
+      final value = args['recurrenceUnit'];
+      if (value == null || (value is String && value.isEmpty)) {
+        recurrenceUnit = null;
+      } else if (value is String) {
+        try {
+          recurrenceUnit = RecurrenceUnit.values.byName(value);
+        } on ArgumentError {
+          throw ArgumentError('Неизвестный recurrenceUnit: $value');
+        }
+      } else {
+        throw ArgumentError('Поле recurrenceUnit должно быть строкой или null');
+      }
+    }
+
+    await _repo.updateTask(
+      current.copyWith(
+        title: title,
+        notes: notes,
+        priority: intField('priority', 1, 5) ?? current.priority,
+        effort: intField('effort', 1, 5) ?? current.effort,
+        deadline: () => deadline,
+        scheduledAt: () => scheduledAt,
+        allDay: allDay,
+        projectId: () => projectId,
+        parentId: () => parentId,
+        recurrenceUnit: () => recurrenceUnit,
+        recurrenceInterval: intField('recurrenceInterval', 1, 1000) ??
+            current.recurrenceInterval,
+      ),
+      tagNames: tagNames,
+    );
+    return (await _repo.getAll()).firstWhere((task) => task.id == id);
+  }
 
   Future<Map<String, Object?>> _taskJson(TaskItem t) async {
     return {

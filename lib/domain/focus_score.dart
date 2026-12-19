@@ -36,8 +36,10 @@ DateTime endOfDay(DateTime now) => DateTime(now.year, now.month, now.day + 1);
 /// Непрерывная экспоненциальная срочность (ARCHITECTURE.md, FR-6).
 /// За 30 суток до срока равна 1, дальше плавно стремится к нулю, ближе —
 /// растёт. Ограничение показателя не даёт просрочке расти бесконечно.
+/// Отсутствие дедлайна — нейтральный уровень 1: дальний срок не даёт задаче
+/// преимущества, а наступающий в течение 30 суток — даёт.
 double urgency(DateTime? deadline, DateTime now) {
-  if (deadline == null) return 0;
+  if (deadline == null) return 1;
   final days =
       deadline.difference(now).inMicroseconds / Duration.microsecondsPerDay;
   final exponent = math.min(40.0, 30.0 - days);

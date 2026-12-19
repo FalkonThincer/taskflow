@@ -139,8 +139,15 @@ void main() {
     final names = ((tools['result'] as Map)['tools'] as List)
         .map((t) => (t as Map)['name'])
         .toList();
-    expect(names,
-        containsAll(['add_task', 'list_tasks', 'get_focus', 'complete_task']));
+    expect(
+        names,
+        containsAll([
+          'add_task',
+          'update_task',
+          'list_tasks',
+          'get_focus',
+          'complete_task'
+        ]));
 
     final added = await call('POST', '/mcp', body: {
       'jsonrpc': '2.0',
@@ -175,6 +182,105 @@ void main() {
       },
     });
     expect((done['result'] as Map)['isError'], isNot(true));
+  });
+
+  test('MCP: update_task частично обновляет поля, проект, теги и родителя',
+      () async {
+    final repo = container.read(tasksRepositoryProvider);
+    final parentId = await repo.createTask(title: 'Родитель');
+    final id = await repo.createTask(
+      title: 'Исходная',
+      notes: 'Сохранить заметку',
+      priority: 2,
+      effort: 2,
+      tagNames: ['старый'],
+    );
+    final deadline = DateTime(2027, 1, 2, 12, 30);
+
+    final response = await call('POST', '/mcp', body: {
+      'jsonrpc': '2.0',
+      'id': 6,
+      'method': 'tools/call',
+      'params': {
+        'name': 'update_task',
+        'arguments': {
+          'id': id,
+          'title': 'Обновлённая',
+          'priority': 5,
+          'deadline': deadline.toIso8601String(),
+          'allDay': true,
+          'project': 'TaskFlow',
+          'parentId': parentId,
+          'tags': ['новый', 'общий'],
+        },
+      },
+    });
+    final result = response['result'] as Map;
+    expect(result['isError'], isNot(true));
+    final payload =
+        (jsonDecode((result['content'] as List).first['text'] as String) as Map)
+            .cast<String, Object?>();
+    final returned = payload['task'] as Map;
+    expect(returned['title'], 'Обновлённая');
+    expect(returned['priority'], 5);
+
+    final saved = (await repo.getAll()).firstWhere((task) => task.id == id);
+    expect(saved.notes, 'Сохранить заметку');
+    expect(saved.effort, 2);
+    expect(saved.deadline, deadline);
+    expect(saved.scheduledAt, isNull);
+    expect(saved.allDay, isTrue);
+    expect(saved.parentId, parentId);
+    expect(saved.projectId, isNotNull);
+    final project = await (repo.db.select(repo.db.projects)
+          ..where((row) => row.id.equals(saved.projectId!)))
+        .getSingle();
+    expect(project.name, 'TaskFlow');
+    expect(await repo.getTagNames(id), unorderedEquals(['новый', 'общий']));
+  });
+
+  test('MCP: update_task очищает поля и отклоняет ошибки без затирания',
+      () async {
+    final repo = container.read(tasksRepositoryProvider);
+    final id = await repo.createTask(
+      title: 'Событие',
+      priority: 3,
+      scheduledAt: DateTime(2027, 2, 1, 18),
+    );
+    final deadline = DateTime(2027, 1, 20, 23, 59);
+
+    Future<Map<String, Object?>> update(Map<String, Object?> arguments) async {
+      final response = await call('POST', '/mcp', body: {
+        'jsonrpc': '2.0',
+        'id': 7,
+        'method': 'tools/call',
+        'params': {'name': 'update_task', 'arguments': arguments},
+      });
+      return (response['result'] as Map).cast<String, Object?>();
+    }
+
+    final converted =
+        await update({'id': id, 'deadline': deadline.toIso8601String()});
+    expect(converted['isError'], isNot(true));
+    var saved = (await repo.getAll()).firstWhere((task) => task.id == id);
+    expect(saved.scheduledAt, isNull);
+    expect(saved.deadline, deadline);
+
+    final cleared = await update({'id': id, 'deadline': null});
+    expect(cleared['isError'], isNot(true));
+    saved = (await repo.getAll()).firstWhere((task) => task.id == id);
+    expect(saved.deadline, isNull);
+    expect(saved.title, 'Событие');
+
+    final invalid = await update({'id': id, 'priority': 0});
+    expect(invalid['isError'], isTrue);
+    saved = (await repo.getAll()).firstWhere((task) => task.id == id);
+    expect(saved.priority, 3);
+
+    final missing = await update({'id': 'missing', 'title': 'Не сохранить'});
+    expect(missing['isError'], isTrue);
+    expect((await repo.getAll()).any((task) => task.title == 'Не сохранить'),
+        isFalse);
   });
 
   test('MCP: неизвестный метод — JSON-RPC ошибка -32601', () async {

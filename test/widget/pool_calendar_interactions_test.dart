@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:table_calendar/table_calendar.dart';
 import 'package:taskflow/data/tasks_repository.dart';
+import 'package:taskflow/domain/models.dart';
 import 'package:taskflow/features/calendar/calendar_page.dart';
 import 'package:taskflow/features/common/task_widgets.dart';
 import 'package:taskflow/features/pools/pool_view.dart';
@@ -108,6 +110,17 @@ void main() {
           'Обычная');
       expect(prefs.getStringList('inbox_excluded_projects'), [projectId]);
       expect(prefs.getStringList('inbox_excluded_tags'), [tagId]);
+    });
+  });
+
+  testWidgets('календарная неделя начинается с понедельника', (tester) async {
+    await tester.runAsync(() async {
+      await initializeDateFormatting('ru_RU');
+      await pumpPage(tester, const CalendarPage());
+
+      final calendar = tester.widget<TableCalendar<TaskItem>>(
+          find.byType(TableCalendar<TaskItem>));
+      expect(calendar.startingDayOfWeek, StartingDayOfWeek.monday);
     });
   });
 

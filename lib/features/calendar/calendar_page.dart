@@ -111,6 +111,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
             lastDay: DateTime(2036),
             focusedDay: _focusedDay,
             locale: 'ru_RU',
+            startingDayOfWeek: StartingDayOfWeek.monday,
             calendarFormat: _format,
             availableCalendarFormats: _formatNames,
             calendarStyle: _calendarStyle,
