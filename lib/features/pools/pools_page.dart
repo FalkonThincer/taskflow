@@ -10,7 +10,9 @@ import 'close_project_dialog.dart';
 /// Список подпулов: общий пул, проекты, теги (FR-3).
 /// Управление пулами (FR-3.1): проект можно завершить (в архив, с
 /// обработкой активных задач — как у родительской задачи, FR-4), вернуть
-/// из архива или удалить; тег можно удалить (задачи остаются в пулах).
+/// из архива или удалить. При удалении проекта/тега пользователь выбирает,
+/// удалить активные задачи или отвязать их; завершённые сохраняются с
+/// историческим названием пула (FR-9).
 /// FR-3.4: создание, переименование и перетаскивание пулов; FR-3.3:
 /// бонус пула к фокус-скору его задач (диалог «Изменить»).
 class PoolsPage extends ConsumerWidget {
@@ -110,8 +112,7 @@ class PoolsPage extends ConsumerWidget {
   /// Перетаскивание пула (FR-3.4): новый порядок секции сохраняется
   /// в sortIndex. onReorderItem уже отдаёт newIndex с поправкой на
   /// изъятый элемент — дополнительная коррекция не нужна.
-  void _reorder(WidgetRef ref, List<dynamic> items, int oldIndex,
-      int newIndex,
+  void _reorder(WidgetRef ref, List<dynamic> items, int oldIndex, int newIndex,
       {required bool isProject}) {
     final ids = [for (final p in items) p.id as String];
     final id = ids.removeAt(oldIndex);
@@ -247,24 +248,12 @@ class _ProjectMenu extends ConsumerWidget {
 
   Future<void> _deleteProject(
       BuildContext context, TasksRepository repo) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dctx) => AlertDialog(
-        title: Text('Удалить проект «${project.name}»?'),
-        content: const Text('Задачи проекта будут отвязаны в общий пул '
-            '(выполненные останутся выполненными). Действие необратимо.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(dctx).pop(false),
-              child: const Text('Отмена')),
-          FilledButton(
-              onPressed: () => Navigator.of(dctx).pop(true),
-              child: const Text('Удалить')),
-        ],
-      ),
+    final action = await _confirmPoolDeletion(
+      context,
+      title: 'Удалить проект «${project.name}»?',
     );
-    if (confirmed == true) {
-      await repo.deleteProject(project.id);
+    if (action != null) {
+      await repo.deleteProject(project.id, activeAction: action);
     }
   }
 }
@@ -336,26 +325,46 @@ class _TagMenu extends ConsumerWidget {
   }
 
   Future<void> _deleteTag(BuildContext context, TasksRepository repo) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dctx) => AlertDialog(
-        title: Text('Удалить тег «#${tag.name}»?'),
-        content: const Text(
-            'Тег будет снят со всех задач, сами задачи останутся в пулах.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(dctx).pop(false),
-              child: const Text('Отмена')),
-          FilledButton(
-              onPressed: () => Navigator.of(dctx).pop(true),
-              child: const Text('Удалить')),
-        ],
-      ),
+    final action = await _confirmPoolDeletion(
+      context,
+      title: 'Удалить тег «#${tag.name}»?',
     );
-    if (confirmed == true) {
-      await repo.deleteTag(tag.id);
+    if (action != null) {
+      await repo.deleteTag(tag.id, activeAction: action);
     }
   }
+}
+
+/// Единый диалог окончательного удаления проекта/тега (FR-3.1, FR-9).
+/// Выполненные задачи не удаляются и сохраняют название пула в истории.
+Future<PoolActiveAction?> _confirmPoolDeletion(
+  BuildContext context, {
+  required String title,
+}) {
+  return showDialog<PoolActiveAction>(
+    context: context,
+    builder: (dctx) => AlertDialog(
+      title: Text(title),
+      content: const Text(
+        'Выберите, что сделать с активными задачами. Выполненные останутся '
+        'в архиве и сохранят название пула в истории. Действие необратимо.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dctx).pop(),
+          child: const Text('Отмена'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(dctx).pop(PoolActiveAction.detach),
+          child: const Text('Отвязать активные'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dctx).pop(PoolActiveAction.delete),
+          child: const Text('Удалить активные'),
+        ),
+      ],
+    ),
+  );
 }
 
 /// Диалог создания/редактирования пула (FR-3.3, FR-3.4): название,
@@ -408,13 +417,10 @@ class _PoolEditDialogState extends State<_PoolEditDialog> {
                       label: Text('Проект'),
                       icon: Icon(Icons.folder_outlined)),
                   ButtonSegment(
-                      value: false,
-                      label: Text('Тег'),
-                      icon: Icon(Icons.tag)),
+                      value: false, label: Text('Тег'), icon: Icon(Icons.tag)),
                 ],
                 selected: {_isProject},
-                onSelectionChanged: (s) =>
-                    setState(() => _isProject = s.first),
+                onSelectionChanged: (s) => setState(() => _isProject = s.first),
               ),
             ),
           TextField(

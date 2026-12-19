@@ -222,6 +222,20 @@ final taskTagLinksProvider = StreamProvider<List<TaskTag>>((ref) {
   return db.select(db.taskTags).watch();
 });
 
+/// Действие с активными задачами при окончательном удалении пула (FR-3.1).
+/// Выполненные задачи сохраняются при любом варианте.
+enum PoolActiveAction { delete, detach }
+
+List<String> _historyLabelsFromJson(String source) {
+  try {
+    final decoded = jsonDecode(source);
+    if (decoded is List) return decoded.whereType<String>().toList();
+  } on FormatException {
+    // Повреждённый необязательный снимок не должен скрывать саму задачу.
+  }
+  return const [];
+}
+
 /// Контекст подпула для предзаполнения быстрого ввода (FR-3).
 class PoolContext {
   final String? projectId;
@@ -265,6 +279,7 @@ class TasksRepository {
             ? null
             : RecurrenceUnit.values.byName(row.recurrenceUnit!),
         recurrenceInterval: row.recurrenceInterval,
+        historyLabels: _historyLabelsFromJson(row.historyLabels),
       );
 
   static DateTime? _fromMs(int? ms) =>
@@ -753,11 +768,68 @@ class TasksRepository {
     }
   }
 
-  /// Окончательное удаление (FR-9): потомки отвязываются в общий пул,
-  /// в журнал пишется tombstone.
-  Future<void> deleteTask(String id) async {
+  /// Все id поддерева, включая корни. Множество найденных id также
+  /// защищает обход от цикла при повреждённых данных.
+  Future<Set<String>> _subtreeIds(Set<String> roots) async {
+    final found = <String>{};
+    var frontier = roots.difference(found);
+    while (frontier.isNotEmpty) {
+      found.addAll(frontier);
+      final children = await (db.select(db.tasks)
+            ..where((t) => t.parentId.isIn(frontier)))
+          .get();
+      frontier = children.map((t) => t.id).toSet().difference(found);
+    }
+    return found;
+  }
+
+  /// Удаляет активные задачи во всех поддеревьях [roots]. Корни из
+  /// [alwaysDelete] удаляются даже если уже выполнены. Остальные
+  /// выполненные/отменённые задачи сохраняются и отвязываются от удалённых
+  /// родителей, поэтому в архиве не остаётся битых ссылок (FR-4, FR-9).
+  Future<void> _deleteActiveTrees(Set<String> roots, DateTime now,
+      {Set<String> alwaysDelete = const {}}) async {
+    if (roots.isEmpty) return;
+    final treeIds = await _subtreeIds(roots);
+    final rows =
+        await (db.select(db.tasks)..where((t) => t.id.isIn(treeIds))).get();
+    final deleteIds = rows
+        .where((t) => t.status == 'active' || alwaysDelete.contains(t.id))
+        .map((t) => t.id)
+        .toSet();
+    if (deleteIds.isEmpty) return;
+
+    final retained = rows
+        .where((t) =>
+            !deleteIds.contains(t.id) &&
+            t.parentId != null &&
+            deleteIds.contains(t.parentId))
+        .toList();
+    for (final task in retained) {
+      await (db.update(db.tasks)..where((t) => t.id.equals(task.id))).write(
+        TasksCompanion(parentId: const Value(null), updatedAt: Value(_ms(now))),
+      );
+      await _log(task.id, 'upsert', null, now);
+    }
+    await (db.delete(db.taskTags)..where((x) => x.taskId.isIn(deleteIds))).go();
+    await (db.delete(db.reminders)..where((x) => x.taskId.isIn(deleteIds)))
+        .go();
+    await (db.delete(db.tasks)..where((x) => x.id.isIn(deleteIds))).go();
+    for (final taskId in deleteIds) {
+      await _log(taskId, 'delete', null, now);
+    }
+  }
+
+  /// Окончательное удаление задачи (FR-9): активные потомки удаляются
+  /// вместе с ней, выполненные сохраняются в архиве и отвязываются.
+  /// [cascade] == false оставлено для точечной автоочистки архива.
+  Future<void> deleteTask(String id, {bool cascade = true}) async {
     final now = DateTime.now();
     await db.transaction(() async {
+      if (cascade) {
+        await _deleteActiveTrees({id}, now, alwaysDelete: {id});
+        return;
+      }
       await (db.delete(db.taskTags)..where((x) => x.taskId.equals(id))).go();
       await (db.delete(db.reminders)..where((x) => x.taskId.equals(id))).go();
       await (db.update(db.tasks)..where((x) => x.parentId.equals(id))).write(
@@ -769,7 +841,8 @@ class TasksRepository {
     _writes.notify();
   }
 
-  /// Восстановить задачу из архива (FR-9).
+  /// Восстановить задачу из архива (FR-9). Исторические названия пулов
+  /// сохраняются как метаданные и не превращаются обратно в живые связи.
   Future<void> restoreTask(String id) async {
     final now = DateTime.now();
     await (db.update(db.tasks)..where((t) => t.id.equals(id))).write(
@@ -791,7 +864,7 @@ class TasksRepository {
       .map((rows) => rows.map(toDomain).toList());
 
   /// Автоочистка архива (FR-9): окончательно удалить задачи,
-  /// завершённые раньше N дней назад.
+  /// завершённые раньше N дней назад. Активные потомки не затрагиваются.
   Future<void> purgeArchived(int olderThanDays) async {
     final cutoff = _ms(DateTime.now().subtract(Duration(days: olderThanDays)));
     final rows = await (db.select(db.tasks)
@@ -800,7 +873,7 @@ class TasksRepository {
               t.completedAt.isSmallerThanValue(cutoff)))
         .get();
     for (final r in rows) {
-      await deleteTask(r.id);
+      await deleteTask(r.id, cascade: false);
     }
   }
 
@@ -870,25 +943,82 @@ class TasksRepository {
     _writes.notify();
   }
 
-  /// Окончательное удаление проекта: задачи отвязываются в общий пул
-  /// (сами задачи и их выполненность сохраняются).
-  Future<void> deleteProject(String id) async {
+  /// Добавляет название удалённого пула в снимок истории без дубликатов.
+  Future<void> _appendHistoryLabel(Task row, String label, DateTime now,
+      {bool clearProject = false}) async {
+    final labels = [..._historyLabelsFromJson(row.historyLabels)];
+    if (!labels.contains(label)) labels.add(label);
+    await (db.update(db.tasks)..where((t) => t.id.equals(row.id))).write(
+      TasksCompanion(
+        historyLabels: Value(jsonEncode(labels)),
+        projectId: clearProject ? const Value(null) : const Value.absent(),
+        updatedAt: Value(_ms(now)),
+      ),
+    );
+    await _log(row.id, 'upsert', null, now);
+  }
+
+  /// Окончательное удаление проекта (FR-3.1): активные задачи удаляются
+  /// или отвязываются по выбору пользователя. Выполненные остаются в архиве
+  /// и получают снимок названия проекта перед удалением живой связи.
+  Future<void> deleteProject(String id,
+      {required PoolActiveAction activeAction}) async {
     final now = DateTime.now();
     await db.transaction(() async {
-      await (db.update(db.tasks)..where((t) => t.projectId.equals(id))).write(
-        TasksCompanion(
-            projectId: const Value(null), updatedAt: Value(_ms(now))),
-      );
+      final project = await (db.select(db.projects)
+            ..where((p) => p.id.equals(id)))
+          .getSingleOrNull();
+      if (project == null) return;
+      final direct = await (db.select(db.tasks)
+            ..where((t) => t.projectId.equals(id)))
+          .get();
+      final active = direct.where((t) => t.status == 'active').toList();
+      if (activeAction == PoolActiveAction.delete) {
+        await _deleteActiveTrees(active.map((t) => t.id).toSet(), now);
+      } else {
+        for (final task in active) {
+          await (db.update(db.tasks)..where((t) => t.id.equals(task.id))).write(
+            TasksCompanion(
+                projectId: const Value(null), updatedAt: Value(_ms(now))),
+          );
+          await _log(task.id, 'upsert', null, now);
+        }
+      }
+      for (final task in direct.where((t) => t.status != 'active')) {
+        await _appendHistoryLabel(task, project.name, now, clearProject: true);
+      }
       await (db.delete(db.projects)..where((p) => p.id.equals(id))).go();
       await _log('project:$id', 'delete', null, now);
     });
     _writes.notify();
   }
 
-  /// Удаление тега: снимается со всех задач, задачи остаются в пулах.
-  Future<void> deleteTag(String id) async {
+  /// Окончательное удаление тега (FR-3.1): активные задачи удаляются
+  /// или отвязываются по выбору пользователя. У выполненных сохраняется
+  /// историческая метка с именем тега, хотя сам тег исчезает.
+  Future<void> deleteTag(String id,
+      {required PoolActiveAction activeAction}) async {
     final now = DateTime.now();
     await db.transaction(() async {
+      final tag = await (db.select(db.tags)..where((t) => t.id.equals(id)))
+          .getSingleOrNull();
+      if (tag == null) return;
+      final links = await (db.select(db.taskTags)
+            ..where((t) => t.tagId.equals(id)))
+          .get();
+      final directIds = links.map((t) => t.taskId).toSet();
+      final direct = directIds.isEmpty
+          ? <Task>[]
+          : await (db.select(db.tasks)..where((t) => t.id.isIn(directIds)))
+              .get();
+      if (activeAction == PoolActiveAction.delete) {
+        final activeRoots =
+            direct.where((t) => t.status == 'active').map((t) => t.id).toSet();
+        await _deleteActiveTrees(activeRoots, now);
+      }
+      for (final task in direct.where((t) => t.status != 'active')) {
+        await _appendHistoryLabel(task, '#${tag.name}', now);
+      }
       await (db.delete(db.taskTags)..where((x) => x.tagId.equals(id))).go();
       await (db.delete(db.tags)..where((t) => t.id.equals(id))).go();
       await _log('tag:$id', 'delete', null, now);

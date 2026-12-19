@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
 
 import '../tasks_repository.dart';
+import 'db_version.dart';
 
 final dbSyncServiceProvider = Provider<DbSyncService>((ref) {
   final svc = DbSyncService(ref);
@@ -59,6 +60,10 @@ enum ImportOutcome {
   /// (синхронизатор прислал старую версию с новым mtime). Импортировать
   /// её нельзя: нужно затереть общий файл актуальной рабочей копией.
   outdated,
+
+  /// Ревизии разошлись при разном содержимом. Внешняя ветка сохранена
+  /// в конфликтной копии; автоматическая перезапись запрещена.
+  conflict,
 }
 
 /// Человекочитаемое сравнение конфликтной копии с текущей базой (FR-10.2):
@@ -79,9 +84,11 @@ class ConflictDiff {
   /// Задачи, существующие в обеих версиях, но с разными полями.
   final List<String> changed;
 
-  /// Конфликтная копия не добавляет ничего нового — её имеет смысл
-  /// только отбросить (диалог пользователю не нужен).
-  bool get addsNothing => onlyInConflict.isEmpty && changed.isEmpty;
+  /// Полностью эквивалентную по diff копию можно удалить без диалога.
+  /// Если исчезают даже задачи, отсутствующие в конфликте, это уже выбор
+  /// версии, а не «ничего нового» — пользователь должен его увидеть.
+  bool get addsNothing =>
+      onlyInConflict.isEmpty && onlyInCurrent.isEmpty && changed.isEmpty;
 }
 
 /// - восстановление из резервной копии.
@@ -101,6 +108,7 @@ class DbSyncService {
   Timer? _settleTimer;
   Timer? _conflictTimer;
   int _lastFingerprint = 0;
+  int _conflictFingerprint = 0;
   DateTime _suppressUntil = DateTime.fromMillisecondsSinceEpoch(0);
   bool _reloading = false;
 
@@ -115,8 +123,7 @@ class DbSyncService {
   /// Колбэк на конфликтную копию синхронизатора (taskflow.sync-conflict-*):
   /// UI показывает пользователю выбор «взять конфликтную / оставить свою»
   /// вместе с человекочитаемым [ConflictDiff].
-  Future<void> Function(File conflictFile, ConflictDiff diff)?
-      onConflictFile;
+  Future<void> Function(File conflictFile, ConflictDiff diff)? onConflictFile;
 
   /// Текущая рабочая папка: настроенная пользователем или documents.
   Future<Directory> dbDir() async {
@@ -125,8 +132,7 @@ class DbSyncService {
     return getApplicationDocumentsDirectory();
   }
 
-  Future<File> dbFile() async =>
-      File(p.join((await dbDir()).path, dbFileName));
+  Future<File> dbFile() async => File(p.join((await dbDir()).path, dbFileName));
 
   /// Раздельный режим (FR-10.1): задана общая папка — приложение
   /// работает с приватной рабочей копией.
@@ -150,75 +156,96 @@ class DbSyncService {
     return h ^ bytes.length;
   }
 
-  // -------------------------------------------------------------- ревизии
+  // -------------------------------------------------------------- версии
 
-  /// Монотонное поколение данных (settings.db_revision): растёт при
-  /// каждом экспорте. Синхронизатор выбирает версию файла по mtime,
-  /// а mtime обновляется при любой записи — поэтому «новейший по дате»
-  /// файл может быть устаревшим по данным. Ревизия решает это: файл с
-  /// меньшей ревизией не импортируется, а затирается актуальной копией.
-  /// 0/отсутствие = файл до введения ревизий — принимается всегда.
+  String get _deviceId =>
+      _ref.read(sharedPrefsProvider).getString('device_id') ?? '';
 
-  /// Ревизия живой (рабочей) БД.
-  Future<int> _revisionOfLive() async {
-    try {
-      final rows = await _ref
-          .read(dbProvider)
-          .customSelect(
-              "SELECT value FROM settings WHERE key = 'db_revision'")
-          .get();
-      if (rows.isEmpty) return 0;
-      return int.tryParse('${rows.first.data['value']}') ?? 0;
-    } catch (_) {
-      return 0;
-    }
+  /// Сохранить чужую ветку рядом с общим файлом. До выбора пользователя
+  /// ни локальная, ни внешняя версия не перезаписывается.
+  Future<File> _preserveConflict(File source) async {
+    final now = DateTime.now();
+    final stamp = '${now.year}${_two(now.month)}${_two(now.day)}-'
+        '${_two(now.hour)}${_two(now.minute)}${_two(now.second)}';
+    final suffix = _deviceId.isEmpty
+        ? 'APP'
+        : _deviceId.replaceAll(RegExp('[^A-Za-z0-9_-]'), '').toUpperCase();
+    final target = File(p.join(source.parent.path,
+        '$conflictPrefix$stamp-$suffix-${now.microsecondsSinceEpoch}.sqlite'));
+    await source.copy(target.path);
+    _conflictFingerprint = await _fingerprint(source);
+    _lastFingerprint = _conflictFingerprint;
+    return target;
   }
 
-  /// Ревизия файла БД (читается на временной копии — файл не блокируем).
-  Future<int> _revisionOfFile(File f) async {
-    final tmp = File(p.join(Directory.systemTemp.path,
-        'taskflow_rev_${DateTime.now().microsecondsSinceEpoch}.sqlite'));
+  /// Перенести локальные tombstone в принятую внешнюю версию. Старая ветка
+  /// не воскрешает задачу, если её updated_at не новее удаления. Более
+  /// позднее осознанное восстановление задачи (updated_at > at) сохраняется.
+  Future<bool> _applyLocalTombstones(File incoming) async {
+    final rows = await _ref
+        .read(dbProvider)
+        .customSelect("SELECT task_id, at FROM change_logs WHERE op = 'delete'")
+        .get();
+    if (rows.isEmpty) return false;
+    var changed = false;
+    final db = sqlite.sqlite3.open(incoming.path);
     try {
-      await f.copy(tmp.path);
-      final db = sqlite.sqlite3.open(tmp.path);
+      db.execute('BEGIN IMMEDIATE');
+      for (final row in rows) {
+        final id = '${row.data['task_id']}';
+        final at = row.data['at'] as int? ?? 0;
+        if (id.startsWith('project:')) {
+          final projectId = id.substring(8);
+          db.execute('DELETE FROM projects WHERE id = ?', [projectId]);
+        } else if (id.startsWith('tag:')) {
+          final tagId = id.substring(4);
+          db.execute('DELETE FROM task_tags WHERE tag_id = ?', [tagId]);
+          db.execute('DELETE FROM tags WHERE id = ?', [tagId]);
+        } else {
+          final existing =
+              db.select('SELECT updated_at FROM tasks WHERE id = ?', [id]);
+          if (existing.isNotEmpty &&
+              (existing.first['updated_at'] as int) <= at) {
+            db.execute('DELETE FROM task_tags WHERE task_id = ?', [id]);
+            db.execute('DELETE FROM reminders WHERE task_id = ?', [id]);
+            db.execute('DELETE FROM tasks WHERE id = ?', [id]);
+            changed = true;
+          }
+        }
+        final logged = db.select(
+            "SELECT 1 FROM change_logs WHERE task_id = ? AND op = 'delete' "
+            'AND at = ? LIMIT 1',
+            [id, at]);
+        if (logged.isEmpty) {
+          db.execute(
+              'INSERT INTO change_logs (task_id, op, payload, at) '
+              "VALUES (?, 'delete', NULL, ?)",
+              [id, at]);
+          changed = true;
+        }
+      }
+      db.execute('COMMIT');
+    } catch (_) {
       try {
-        final rows = db.select(
-            "SELECT value FROM settings WHERE key = 'db_revision'");
-        if (rows.isEmpty) return 0;
-        return int.tryParse('${rows.first['value']}') ?? 0;
-      } catch (_) {
-        return 0; // нет таблицы settings — файл до ревизий
-      } finally {
-        db.close();
-      }
-    } catch (_) {
-      return 0;
+        db.execute('ROLLBACK');
+      } catch (_) {}
+      rethrow;
     } finally {
-      if (tmp.existsSync()) tmp.deleteSync();
+      db.close();
     }
+    return changed;
   }
 
-  /// Новое поколение данных: инкремент db_revision (+ отметка писателя).
-  /// Прямой SQL, минуя репозиторий: запись не должна дёргать шину
-  /// локальных записей (иначе экспорт планировал бы сам себя).
-  Future<void> _bumpRevision() async {
-    try {
-      final db = _ref.read(dbProvider);
-      await db.customStatement(
-          'INSERT INTO settings (key, value) VALUES (\'db_revision\', \'1\') '
-          'ON CONFLICT(key) DO UPDATE SET '
-          'value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)');
-      final deviceId =
-          _ref.read(sharedPrefsProvider).getString('device_id') ?? '';
-      if (deviceId.isNotEmpty) {
-        await db.customStatement(
-            'INSERT INTO settings (key, value) VALUES (\'db_writer\', ?) '
-            'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-            [deviceId]);
-      }
-    } catch (e) {
-      debugPrint('[sync] не удалось поднять ревизию БД: $e');
-    }
+  /// Пользователь оставил свою ветку: конфликтная внешняя версия уже
+  /// сохранена в копии, поэтому теперь разрешено заменить её новым поколением.
+  Future<void> resolveConflictKeepCurrent({File? rejectedFile}) async {
+    final shared = await dbFile();
+    if (!shared.existsSync()) return;
+    final rejected = await DbVersioning.file(rejectedFile ?? shared);
+    _conflictFingerprint = 0;
+    _lastFingerprint = await _fingerprint(shared);
+    await exportShared(
+        forceNewRevision: true, resolutionBaseHash: rejected.actualHash);
   }
 
   // ---------------------------------------------------------------- backups
@@ -240,18 +267,14 @@ class DbSyncService {
   // ------------------------------------------------------- рабочая копия
 
   /// Стартовое рукопожатие (FR-10.1), вызывается из main() до открытия БД.
-  /// В раздельном режиме направление переноса решает РЕВИЗИЯ: более новое
-  /// поколение побеждает независимо от mtime файлов. Общий файл без
-  /// ревизии (до её введения) принимается как источник правды, если
-  /// отличается от рабочей копии. БД в этот момент ещё не открыта.
+  /// Направление переноса определяется ревизией, контентным хешем и общим
+  /// предком. Равные номера у разного содержимого сохраняются как конфликт.
   Future<void> startupHandshake() async {
     if (!_separate) return;
     final shared = await dbFile();
     final work = await workingFile();
     if (shared.existsSync() && await shared.length() > 0) {
-      var source = shared;
-      if (!await _integrityOk(source)) {
-        // Полу-записанный общий файл — откат на последний валидный бэкап.
+      if (!await _integrityOk(shared)) {
         final backup = await _newestValidBackup(shared.parent.path);
         if (backup == null) {
           debugPrint('[sync] общий файл повреждён и валидных бэкапов нет — '
@@ -259,62 +282,52 @@ class DbSyncService {
           return;
         }
         await backup.copy(shared.path);
-        source = shared;
       }
-      // Ревизионное сравнение: устаревший по поколению общий файл не
-      // импортируем — вместо этого актуализируем его рабочей копией.
       if (work.existsSync() && await work.length() > 0) {
-        final revShared = await _revisionOfFile(source);
-        final revWork = await _revisionOfFile(work);
-        if (revShared > 0 && revShared < revWork) {
-          debugPrint('[sync] общий файл устарел (rev $revShared < $revWork) — '
-              'актуализирую его рабочей копией');
-          await work.copy(shared.path);
-          _lastFingerprint = await _fingerprint(shared);
-          return;
+        final sharedFp = await _fingerprint(shared);
+        if (await _fingerprint(work) != sharedFp) {
+          final live = await DbVersioning.file(work);
+          final incoming = await DbVersioning.file(shared);
+          switch (DbVersioning.decide(live, incoming)) {
+            case DbVersionDecision.same:
+              break;
+            case DbVersionDecision.import:
+              await shared.copy(work.path);
+            case DbVersionDecision.outdated:
+              await work.copy(shared.path);
+            case DbVersionDecision.conflict:
+              await _preserveConflict(shared);
+              return;
+          }
+          for (final suffix in ['-wal', '-shm']) {
+            final tail = File('${work.path}$suffix');
+            if (tail.existsSync()) await tail.delete();
+          }
         }
+      } else {
+        await shared.copy(work.path);
       }
-      if (!work.existsSync() ||
-          await _fingerprint(work) != await _fingerprint(source)) {
-        await source.copy(work.path);
-        for (final suffix in ['-wal', '-shm']) {
-          final tail = File('${work.path}$suffix');
-          if (tail.existsSync()) await tail.delete();
-        }
-      }
-      _lastFingerprint = await _fingerprint(source);
+      _lastFingerprint = await _fingerprint(shared);
     } else if (work.existsSync() && await work.length() > 0) {
       await work.copy(shared.path);
       _lastFingerprint = await _fingerprint(shared);
     }
   }
 
-  /// Экспорт: рабочая копия → общий файл (FR-10.1). Перед снятием копии
-  /// поднимается ревизия БД (новое поколение данных), затем checkpoint
-  /// WAL, копирование через временный файл, обновление отпечатка. Общий
-  /// файл занят лишь на время копирования.
-  Future<void> exportShared() async {
+  /// Экспорт: рабочая копия → общий файл (FR-10.1). Ревизия растёт только
+  /// при изменении логического содержимого либо при явном разрешении
+  /// конфликта. Checkpoint и повторное копирование новых поколений не создают.
+  Future<void> exportShared(
+      {bool forceNewRevision = false, String? resolutionBaseHash}) async {
     if (!_separate) return;
     _suspendDepth++;
-    // Своя запись: подавляем watcher без перепланирования экспорта.
     _suppressUntil = DateTime.now().add(const Duration(seconds: 3));
     try {
-      // Новое поколение данных — до checkpoint, чтобы попало в копию.
-      await _bumpRevision();
-      try {
-        await _ref
-            .read(dbProvider)
-            .customStatement('PRAGMA wal_checkpoint(TRUNCATE)');
-      } catch (e) {
-        debugPrint('[sync] checkpoint перед экспортом не удался: $e');
-      }
+      final db = _ref.read(dbProvider);
+      var live = await DbVersioning.live(db);
       final work = await workingFile();
       final shared = await dbFile();
-      // Проверка «не изменился ли общий файл внешне» — дважды: до
-      // копирования и непосредственно перед затиранием. Одиночная
-      // проверка оставляет гонку: внешняя замена, вклинившаяся между
-      // проверкой и delete, была бы молча затёрта. Направление переноса
-      // при расхождении решает ревизия (см. _importSharedLocked).
+
       Future<bool> changedExternally() async {
         if (!shared.existsSync() || await shared.length() == 0) return false;
         return await _fingerprint(shared) != _lastFingerprint;
@@ -322,14 +335,49 @@ class DbSyncService {
 
       if (await changedExternally()) {
         final outcome = await _importSharedLocked();
-        if (outcome == ImportOutcome.imported) return;
-        // outdated: внешний файл устарел по поколению — затираем актуальным.
+        if (outcome != ImportOutcome.outdated) return;
+        live = await DbVersioning.live(_ref.read(dbProvider));
+      }
+
+      final sharedExists = shared.existsSync() && await shared.length() > 0;
+      final sharedVersion =
+          sharedExists ? await DbVersioning.file(shared) : null;
+      final unchangedLegacy = live.contentHash.isEmpty &&
+          sharedVersion != null &&
+          sharedVersion.actualHash == live.actualHash;
+      final needsRevision = forceNewRevision ||
+          live.contentHash != live.actualHash ||
+          (live.contentHash.isEmpty && !unchangedLegacy);
+      final revision = needsRevision ? live.revision + 1 : live.revision;
+      final baseHash = resolutionBaseHash ??
+          (unchangedLegacy
+              ? live.actualHash
+              : live.baseHash.isNotEmpty
+                  ? live.baseHash
+                  : sharedVersion?.actualHash ?? live.actualHash);
+      if (needsRevision ||
+          live.contentHash.isEmpty ||
+          resolutionBaseHash != null) {
+        await DbVersioning.writeLive(
+          db,
+          revision: revision,
+          writer: _deviceId,
+          contentHash: live.actualHash,
+          baseHash: baseHash,
+          resolved: forceNewRevision,
+          extraAncestors: sharedVersion?.ancestors,
+        );
+      }
+      try {
+        await db.customStatement('PRAGMA wal_checkpoint(TRUNCATE)');
+      } catch (e) {
+        debugPrint('[sync] checkpoint перед экспортом не удался: $e');
       }
       final tmp = File('${shared.path}.tmp');
       await work.copy(tmp.path);
       if (await changedExternally()) {
         final outcome = await _importSharedLocked();
-        if (outcome == ImportOutcome.imported) {
+        if (outcome != ImportOutcome.outdated) {
           try {
             await tmp.delete();
           } catch (_) {}
@@ -340,9 +388,8 @@ class DbSyncService {
       if (shared.existsSync()) await shared.delete();
       await tmp.rename(shared.path);
       _lastFingerprint = await _fingerprint(shared);
+      _conflictFingerprint = 0;
     } catch (e) {
-      // Общая папка может быть временно недоступна — локальная работа
-      // не страдает, экспорт повторится при следующей записи.
       debugPrint('[sync] экспорт в общую папку не удался: $e');
     } finally {
       _suspendDepth--;
@@ -350,10 +397,8 @@ class DbSyncService {
   }
 
   /// Импорт: общий файл → рабочая копия (FR-10.1) с проверкой целостности
-  /// и пересозданием соединения. В нераздельном режиме — no-op
-  /// (возвращает [ImportOutcome.sameFile]).
-  /// [force] — пропустить ревизионную проверку (восстановление из бэкапа:
-  /// пользователь явно выбрал версию, её поколение поднимается после).
+  /// и пересозданием соединения. [force] применяется только после явного
+  /// выбора резервной/конфликтной версии пользователем.
   Future<ImportOutcome> importShared({bool force = false}) async {
     if (!_separate || _reloading) return ImportOutcome.sameFile;
     _reloading = true;
@@ -377,33 +422,81 @@ class DbSyncService {
       await backup.copy(shared.path);
     }
     final fp = await _fingerprint(shared);
-    if (fp == _lastFingerprint) return ImportOutcome.sameFile;
-    // Ревизионная проверка: синхронизатор выбирает файл по mtime, поэтому
-    // сюда может прийти УСТАРЕВШАЯ по данным версия с новым mtime
-    // (другое устройство записало её раньше, а файл дошёл позже нашего
-    // экспорта). Такой файл не импортируем — общий надо затереть
-    // актуальной рабочей копией (см. exportShared).
-    if (!force) {
-      final revShared = await _revisionOfFile(shared);
-      final revWork = await _revisionOfLive();
-      if (revShared > 0 && revShared <= revWork) {
-        debugPrint('[sync] общий файл устарел по поколению '
-            '(rev $revShared ≤ $revWork) — импорт отклонён');
-        return ImportOutcome.outdated;
+    if (!force && fp == _conflictFingerprint) return ImportOutcome.conflict;
+    if (!force && fp == _lastFingerprint) return ImportOutcome.sameFile;
+
+    final live = await DbVersioning.live(_ref.read(dbProvider));
+    final incomingVersion = await DbVersioning.file(shared);
+    final decision = force
+        ? DbVersionDecision.import
+        : DbVersioning.decide(live, incomingVersion);
+    if (decision == DbVersionDecision.same) {
+      if (incomingVersion.revision >= live.revision) {
+        await DbVersioning.writeLive(
+          _ref.read(dbProvider),
+          revision: incomingVersion.revision,
+          writer: incomingVersion.writer,
+          contentHash: live.actualHash,
+          baseHash: incomingVersion.baseHash.isEmpty
+              ? live.actualHash
+              : incomingVersion.baseHash,
+          resolved: incomingVersion.resolved,
+          extraAncestors: incomingVersion.ancestors,
+        );
       }
+      _lastFingerprint = fp;
+      _conflictFingerprint = 0;
+      return ImportOutcome.sameFile;
     }
+    if (decision == DbVersionDecision.outdated) {
+      debugPrint('[sync] общий файл является предком рабочей версии '
+          '(rev ${incomingVersion.revision} < ${live.revision}) — не импортирую');
+      return ImportOutcome.outdated;
+    }
+    if (decision == DbVersionDecision.conflict) {
+      final copy = await _preserveConflict(shared);
+      debugPrint('[sync] обнаружены разные ветки БД — сохранён конфликт: '
+          '${copy.path}');
+      return ImportOutcome.conflict;
+    }
+
     final work = await workingFile();
-    // Копируем во временный файл ДО закрытия живой БД: между close() и
-    // invalidate() провайдеры ещё отдают старый репозиторий, и его
-    // подписчики видят закрытую БД. Полное копирование в этом окне —
-    // лишние миллисекунды гонки, сокращаем его до пары rename-операций.
     final incoming = File('${work.path}.incoming');
     await shared.copy(incoming.path);
+    final merged = force ? false : await _applyLocalTombstones(incoming);
+    final incomingDb = sqlite.sqlite3.open(incoming.path);
+    try {
+      if (merged) {
+        final mergedVersion = DbVersioning.open(incomingDb);
+        DbVersioning.writeOpen(
+          incomingDb,
+          revision: (live.revision > incomingVersion.revision
+                  ? live.revision
+                  : incomingVersion.revision) +
+              1,
+          writer: _deviceId,
+          contentHash: mergedVersion.actualHash,
+          baseHash: incomingVersion.actualHash,
+          resolved: incomingVersion.resolved,
+        );
+      } else {
+        DbVersioning.writeOpen(
+          incomingDb,
+          revision: incomingVersion.revision,
+          writer: incomingVersion.writer,
+          contentHash: incomingVersion.actualHash,
+          baseHash: incomingVersion.actualHash,
+          resolved: incomingVersion.resolved,
+        );
+      }
+    } finally {
+      incomingDb.close();
+    }
+
     final db = _ref.read(dbProvider);
     try {
       await db.close();
     } catch (_) {}
-    // Windows не умеет rename поверх существующего файла.
     if (work.existsSync()) await work.delete();
     await incoming.rename(work.path);
     for (final suffix in ['-wal', '-shm']) {
@@ -411,9 +504,11 @@ class DbSyncService {
       if (tail.existsSync()) await tail.delete();
     }
     _lastFingerprint = fp;
+    _conflictFingerprint = 0;
     lastExternalReload = DateTime.now();
     debugPrint('[sync] Внешнее изменение БД подхвачено: ${shared.path}');
-    _ref.invalidate(dbProvider); // onDispose закроет (уже закрытую) БД
+    _ref.invalidate(dbProvider);
+    if (merged) markLocalWrite();
     return ImportOutcome.imported;
   }
 
@@ -430,8 +525,7 @@ class DbSyncService {
     final now = DateTime.now();
     final stamp = '${now.year}${_two(now.month)}${_two(now.day)}-'
         '${_two(now.hour)}${_two(now.minute)}${_two(now.second)}';
-    final target =
-        File(p.join(f.parent.path, 'taskflow.manual-$stamp.sqlite'));
+    final target = File(p.join(f.parent.path, 'taskflow.manual-$stamp.sqlite'));
     return f.copy(target.path);
   }
 
@@ -457,6 +551,7 @@ class DbSyncService {
     if (!await _integrityOk(backup)) {
       throw StateError('Резервная копия повреждена, восстановление отменено');
     }
+    final rejected = await DbVersioning.live(_ref.read(dbProvider));
     if (_separate) {
       _suspendDepth++;
       try {
@@ -465,22 +560,25 @@ class DbSyncService {
           await backupNow();
         }
         await backup.copy(f.path);
-        _lastFingerprint = 0; // гарантированно импортируем
+        _lastFingerprint = 0;
+        _conflictFingerprint = 0;
       } finally {
         _suspendDepth--;
       }
-      // Пользователь явно выбрал версию — пропускаем ревизионную проверку,
-      // а затем поднимаем поколение и выгружаем: иначе другие устройства
-      // отвергнут восстановленную версию как устаревшую.
+      // Явный выбор пользователя становится новым поколением. Отклонённая
+      // текущая ветка указывается предком, чтобы остальные устройства
+      // приняли результат разрешения конфликта как fast-forward.
       if (await importShared(force: true) == ImportOutcome.imported) {
-        await exportShared();
+        await exportShared(
+          forceNewRevision: true,
+          resolutionBaseHash: rejected.actualHash,
+        );
       }
       return;
     }
     _suspendDepth++;
     try {
       final f = await dbFile();
-      // Страховка на случай ошибочного восстановления.
       if (f.existsSync() && await f.length() > 0) {
         await backupNow();
       }
@@ -488,25 +586,30 @@ class DbSyncService {
       await db.customStatement('PRAGMA wal_checkpoint(TRUNCATE)');
       await db.close();
       await backup.copy(f.path);
-      // Удаляем возможные хвосты WAL от старого файла.
       for (final suffix in ['-wal', '-shm']) {
         final tail = File('${f.path}$suffix');
         if (tail.existsSync()) await tail.delete();
       }
       _lastFingerprint = await _fingerprint(f);
-      _ref.invalidate(dbProvider); // onDispose закроет (уже закрытую) БД
+      _ref.invalidate(dbProvider);
       lastExternalReload = DateTime.now();
-      // Новое поколение для восстановленной версии (см. выше про
-      // раздельный режим): иначе другие устройства отвергнут её.
-      await _bumpRevision();
+      final restoredDb = _ref.read(dbProvider);
+      final restored = await DbVersioning.live(restoredDb);
+      await DbVersioning.writeLive(
+        restoredDb,
+        revision: rejected.revision + 1,
+        writer: _deviceId,
+        contentHash: restored.actualHash,
+        baseHash: rejected.actualHash,
+        resolved: true,
+      );
     } finally {
       _suspendDepth--;
     }
   }
 
   /// Есть ли готовая БД в папке [dir] (сценарий синхронизации).
-  Future<bool> dirHasDb(String dir) =>
-      File(p.join(dir, dbFileName)).exists();
+  Future<bool> dirHasDb(String dir) => File(p.join(dir, dbFileName)).exists();
 
   /// Диагностика рабочей папки и файла БД (Настройки → Данные).
   Future<Map<String, String>> diagnose() async {
@@ -583,84 +686,82 @@ class DbSyncService {
         debugPrint('[sync] Папка данных изменена: (по умолчанию)');
         // start() — в finally-хвосте метода.
       } else {
-      // Проверяем запись в целевую папку ДО закрытия своей БД:
-      // на Android (scoped storage) произвольные папки недоступны,
-      // иначе получаем мёртвую БД и «приложение не сохраняет задачи».
-      final dir = Directory(newDir);
-      if (!dir.existsSync()) await dir.create(recursive: true);
-      final probe = File(p.join(dir.path, '.taskflow_write_test'));
-      try {
-        await probe.writeAsString('ok');
-        await probe.delete();
-      } catch (_) {
-        throw StateError(
-            'Папка недоступна для записи. На Android действует scoped '
-            'storage: откройте «Доступ ко всем файлам» (кнопка в диалоге '
-            'выбора папки / Настройки → Данные) либо выберите папку '
-            'внутри Android/data/com.taskflow.app или оставьте папку '
-            'по умолчанию.');
-      }
-      // Если переключаемся на существующий файл — проверяем его ДО
-      // закрытия своей БД: битый/чужой файл не должен ронять приложение.
-      final target = File(p.join(newDir, dbFileName));
-      final useExisting =
-          target.existsSync() && ifExists == ExistingFileAction.useExisting;
-      if (useExisting && !await _integrityOk(target)) {
-        throw StateError(
-            'Существующий taskflow.sqlite в целевой папке повреждён или '
-            'не является базой данных. Выберите «Заменить моими данными».');
-      }
-
-      await _checkpointAndClose();
-
-      // Свои данные → новый общий файл (при useExisting он источник правды).
-      if (!useExisting && currentData.existsSync()) {
-        await currentData.copy(target.path);
-        for (final suffix in ['-wal', '-shm']) {
-          final stale = File('${target.path}$suffix');
-          if (stale.existsSync()) await stale.delete();
+        // Проверяем запись в целевую папку ДО закрытия своей БД:
+        // на Android (scoped storage) произвольные папки недоступны,
+        // иначе получаем мёртвую БД и «приложение не сохраняет задачи».
+        final dir = Directory(newDir);
+        if (!dir.existsSync()) await dir.create(recursive: true);
+        final probe = File(p.join(dir.path, '.taskflow_write_test'));
+        try {
+          await probe.writeAsString('ok');
+          await probe.delete();
+        } catch (_) {
+          throw StateError(
+              'Папка недоступна для записи. На Android действует scoped '
+              'storage: откройте «Доступ ко всем файлам» (кнопка в диалоге '
+              'выбора папки / Настройки → Данные) либо выберите папку '
+              'внутри Android/data/com.taskflow.app или оставьте папку '
+              'по умолчанию.');
         }
-      }
-      await _migrateBackups(currentShared.parent.path, dir.path);
-      await _ref.read(sharedPrefsProvider).setString('db_dir', newDir);
-      _ref.invalidate(dbDirProvider);
+        // Если переключаемся на существующий файл — проверяем его ДО
+        // закрытия своей БД: битый/чужой файл не должен ронять приложение.
+        final target = File(p.join(newDir, dbFileName));
+        final useExisting =
+            target.existsSync() && ifExists == ExistingFileAction.useExisting;
+        if (useExisting && !await _integrityOk(target)) {
+          throw StateError(
+              'Существующий taskflow.sqlite в целевой папке повреждён или '
+              'не является базой данных. Выберите «Заменить моими данными».');
+        }
 
-      // Рабочая копия: при useExisting подменяем содержимым общего файла;
-      // при переходе null→custom переносим туда текущие данные.
-      final work = await workingFile();
-      if (useExisting) {
-        await target.copy(work.path);
-      } else if (!wasSeparate) {
-        await currentData.copy(work.path);
-      }
-      for (final suffix in ['-wal', '-shm']) {
-        final tail = File('${work.path}$suffix');
-        if (tail.existsSync()) await tail.delete();
-      }
-      _ref.invalidate(dbProvider);
+        await _checkpointAndClose();
 
-      // После успешного переноса чистим старую общую папку (только когда
-      // она была отдельной папкой и данные скопированы; при useExisting
-      // старый файл — единственная копия его данных, его не трогаем;
-      // файл по умолчанию в documents не удаляем никогда).
-      if (!useExisting &&
-          wasSeparate &&
-          currentShared.path != target.path) {
-        for (final stale in [
-          currentShared,
-          File('${currentShared.path}-wal'),
-          File('${currentShared.path}-shm'),
-        ]) {
-          if (stale.existsSync()) {
-            try {
-              await stale.delete();
-            } catch (_) {}
+        // Свои данные → новый общий файл (при useExisting он источник правды).
+        if (!useExisting && currentData.existsSync()) {
+          await currentData.copy(target.path);
+          for (final suffix in ['-wal', '-shm']) {
+            final stale = File('${target.path}$suffix');
+            if (stale.existsSync()) await stale.delete();
           }
         }
-      }
-      _lastFingerprint =
-          await _fingerprint(target.existsSync() ? target : work);
-      debugPrint('[sync] Папка данных изменена: $newDir');
+        await _migrateBackups(currentShared.parent.path, dir.path);
+        await _ref.read(sharedPrefsProvider).setString('db_dir', newDir);
+        _ref.invalidate(dbDirProvider);
+
+        // Рабочая копия: при useExisting подменяем содержимым общего файла;
+        // при переходе null→custom переносим туда текущие данные.
+        final work = await workingFile();
+        if (useExisting) {
+          await target.copy(work.path);
+        } else if (!wasSeparate) {
+          await currentData.copy(work.path);
+        }
+        for (final suffix in ['-wal', '-shm']) {
+          final tail = File('${work.path}$suffix');
+          if (tail.existsSync()) await tail.delete();
+        }
+        _ref.invalidate(dbProvider);
+
+        // После успешного переноса чистим старую общую папку (только когда
+        // она была отдельной папкой и данные скопированы; при useExisting
+        // старый файл — единственная копия его данных, его не трогаем;
+        // файл по умолчанию в documents не удаляем никогда).
+        if (!useExisting && wasSeparate && currentShared.path != target.path) {
+          for (final stale in [
+            currentShared,
+            File('${currentShared.path}-wal'),
+            File('${currentShared.path}-shm'),
+          ]) {
+            if (stale.existsSync()) {
+              try {
+                await stale.delete();
+              } catch (_) {}
+            }
+          }
+        }
+        _lastFingerprint =
+            await _fingerprint(target.existsSync() ? target : work);
+        debugPrint('[sync] Папка данных изменена: $newDir');
       }
     } finally {
       _suspendDepth--;
@@ -727,8 +828,7 @@ class DbSyncService {
       if (name.startsWith(conflictPrefix) ||
           (destName != null && destName.startsWith(conflictPrefix))) {
         _conflictTimer?.cancel();
-        _conflictTimer =
-            Timer(const Duration(seconds: 2), _scanConflictFiles);
+        _conflictTimer = Timer(const Duration(seconds: 2), _scanConflictFiles);
         return;
       }
       if (name != dbFileName && (destName == null || destName != dbFileName)) {
@@ -738,8 +838,7 @@ class DbSyncService {
       _changeTimer = Timer(const Duration(seconds: 2), _handleExternalChange);
     });
     // Конфликт мог появиться, пока приложение было закрыто.
-    _conflictTimer =
-        Timer(const Duration(seconds: 2), _scanConflictFiles);
+    _conflictTimer = Timer(const Duration(seconds: 2), _scanConflictFiles);
   }
 
   /// Публичная обёртка сканирования: UI вызывает после первого кадра,
@@ -777,7 +876,8 @@ class DbSyncService {
       }
     }
     if (cb == null || pending.isEmpty) return;
-    pending.sort((a, b) => a.lastModifiedSync().compareTo(b.lastModifiedSync()));
+    pending
+        .sort((a, b) => a.lastModifiedSync().compareTo(b.lastModifiedSync()));
     // Из серии конфликтов значим только новейший.
     for (final f in pending.sublist(0, pending.length - 1)) {
       await markConflictHandled(f);
@@ -838,7 +938,8 @@ class DbSyncService {
       final db = sqlite.sqlite3.open(tmp.path);
       try {
         other = {
-          for (final r in db.select('SELECT id, title, status, notes FROM tasks'))
+          for (final r
+              in db.select('SELECT id, title, status, notes FROM tasks'))
             '${r['id']}': [r['title'], r['status'], r['notes']],
         };
       } finally {
@@ -877,7 +978,8 @@ class DbSyncService {
           parts.add('название: «${mineRow[0]}» → «${e.value[0]}»');
         }
         if ('${mineRow[1]}' != '${e.value[1]}') {
-          parts.add('статус: ${statusRu(mineRow[1])} → ${statusRu(e.value[1])}');
+          parts
+              .add('статус: ${statusRu(mineRow[1])} → ${statusRu(e.value[1])}');
         }
         if ('${mineRow[2]}' != '${e.value[2]}') parts.add('текст заметок');
         changed.add('«${e.value[0]}»: ${parts.join(', ')}');

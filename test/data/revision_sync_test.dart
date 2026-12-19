@@ -85,16 +85,15 @@ void main() {
     expect(outcome, ImportOutcome.outdated);
 
     // Рабочая копия не тронута: X+Y на месте.
-    final titles = (await container
-            .read(tasksRepositoryProvider)
-            .watchActive()
-            .first)
-        .map((t) => t.title);
+    final titles =
+        (await container.read(tasksRepositoryProvider).watchActive().first)
+            .map((t) => t.title);
     expect(titles, containsAll(['X', 'Y']));
 
-    // Следующий экспорт затирает общий файл актуальным поколением (rev 3).
+    // Следующий экспорт затирает общий файл актуальным содержимым. Номер
+    // остаётся rev 2: восстановление уже выгруженных данных — не новая правка.
     await sync.exportShared();
-    expect(revisionOf(sharedFile()), 3);
+    expect(revisionOf(sharedFile()), 2);
     // Теперь общий файл совпадает с нашим — импортировать нечего.
     expect(await sync.importShared(), ImportOutcome.sameFile);
   });
@@ -118,11 +117,9 @@ void main() {
     final outcome = await sync.importShared(force: true);
     expect(outcome, ImportOutcome.imported);
 
-    final titles = (await container
-            .read(tasksRepositoryProvider)
-            .watchActive()
-            .first)
-        .map((t) => t.title);
+    final titles =
+        (await container.read(tasksRepositoryProvider).watchActive().first)
+            .map((t) => t.title);
     expect(titles, ['X']);
   });
 
@@ -151,8 +148,8 @@ void main() {
   /// Конфликтная копия «другого устройства»: общий файл + лишняя задача
   /// (создаётся отдельным соединением — как сделал бы соседний клиент).
   Future<File> makeConflictCopy(String stamp, String extraTitle) async {
-    final f = File(p.join(
-        shared.path, 'taskflow.sync-conflict-$stamp-DEVICEID.sqlite'));
+    final f = File(
+        p.join(shared.path, 'taskflow.sync-conflict-$stamp-DEVICEID.sqlite'));
     await sharedFile().copy(f.path);
     final db = AppDatabase(f.path);
     final repo = TasksRepository(db, LocalWriteBus());
@@ -197,16 +194,15 @@ void main() {
     expect(seen, hasLength(1));
   });
 
-  test('конфликтная копия без отличий удаляется молча (без диалога)',
-      () async {
+  test('конфликтная копия без отличий удаляется молча (без диалога)', () async {
     final sync = container.read(dbSyncServiceProvider);
     final repo = container.read(tasksRepositoryProvider);
     await repo.createTask(title: 'X');
     await sync.exportShared();
 
     // Точная копия общего файла — брать нечего.
-    final conflict = File(p.join(shared.path,
-        'taskflow.sync-conflict-20261122-120000-DEVICEID.sqlite'));
+    final conflict = File(p.join(
+        shared.path, 'taskflow.sync-conflict-20261122-120000-DEVICEID.sqlite'));
     await sharedFile().copy(conflict.path);
 
     var called = 0;
@@ -244,8 +240,8 @@ void main() {
     await repo.createTask(title: 'X');
     await sync.exportShared();
 
-    final broken = File(p.join(shared.path,
-        'taskflow.sync-conflict-20261122-130000-DEVICEID.sqlite'));
+    final broken = File(p.join(
+        shared.path, 'taskflow.sync-conflict-20261122-130000-DEVICEID.sqlite'));
     await broken.writeAsBytes([1, 2, 3, 4]); // не SQLite
 
     var called = 0;

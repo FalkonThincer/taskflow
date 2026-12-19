@@ -59,6 +59,10 @@ class Tasks extends Table {
   IntColumn get recurrenceInterval =>
       integer().withDefault(const Constant(1))();
 
+  /// FR-9 (v7): JSON-массив названий удалённых проектов/тегов.
+  /// Нужен только для истории выполненных задач, не является живой связью.
+  TextColumn get historyLabels => text().withDefault(const Constant('[]'))();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -139,7 +143,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -180,6 +184,16 @@ class AppDatabase extends _$AppDatabase {
             }
             if (!hasColumn('recurrence_interval')) {
               await migrator.addColumn(tasks, tasks.recurrenceInterval);
+            }
+          }
+          // v6 → v7 (FR-9): снимки названий удалённых пулов для архива.
+          if (from < 7) {
+            final columns =
+                await customSelect('PRAGMA table_info(tasks)').get();
+            final hasColumn =
+                columns.any((row) => row.data['name'] == 'history_labels');
+            if (!hasColumn) {
+              await migrator.addColumn(tasks, tasks.historyLabels);
             }
           }
         },

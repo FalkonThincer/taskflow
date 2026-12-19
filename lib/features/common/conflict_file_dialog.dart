@@ -28,8 +28,7 @@ Future<void> showConflictFileDialog(BuildContext context, DbSyncService sync,
             const Text('Если взять конфликтную копию:',
                 style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            _DiffSection(
-                title: 'Появятся задачи', items: diff.onlyInConflict),
+            _DiffSection(title: 'Появятся задачи', items: diff.onlyInConflict),
             _DiffSection(title: 'Изменятся', items: diff.changed),
             _DiffSection(title: 'Пропадут', items: diff.onlyInCurrent),
             const SizedBox(height: 8),
@@ -50,11 +49,14 @@ Future<void> showConflictFileDialog(BuildContext context, DbSyncService sync,
       ],
     ),
   );
-  if (take == true) {
+  if (take == null) return;
+  if (take) {
     // restoreFromBackup сам делает страховочную копию, проверку
     // целостности и поднимает поколение БД (rev), чтобы остальные
     // устройства приняли восстановленную версию.
     await sync.restoreFromBackup(conflictFile);
+  } else {
+    await sync.resolveConflictKeepCurrent(rejectedFile: conflictFile);
   }
   await sync.markConflictHandled(conflictFile);
   // Конфликт разрешён — старые конфликтные копии (в т.ч. от прошлых

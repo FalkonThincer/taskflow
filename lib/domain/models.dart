@@ -52,6 +52,10 @@ class TaskItem {
   final RecurrenceUnit? recurrenceUnit;
   final int recurrenceInterval;
 
+  /// Названия удалённых пулов, сохранённые для истории (FR-9).
+  /// Это снимок, а не живые ссылки: восстановление задачи не возвращает пул.
+  final List<String> historyLabels;
+
   const TaskItem({
     required this.id,
     required this.title,
@@ -79,6 +83,7 @@ class TaskItem {
     this.allDay = false,
     this.recurrenceUnit,
     this.recurrenceInterval = 1,
+    this.historyLabels = const [],
   });
 
   bool get isEvent => scheduledAt != null;
@@ -123,6 +128,7 @@ class TaskItem {
     bool? allDay,
     RecurrenceUnit? Function()? recurrenceUnit,
     int? recurrenceInterval,
+    List<String>? historyLabels,
   }) {
     return TaskItem(
       id: id,
@@ -153,6 +159,7 @@ class TaskItem {
       recurrenceUnit:
           recurrenceUnit != null ? recurrenceUnit() : this.recurrenceUnit,
       recurrenceInterval: recurrenceInterval ?? this.recurrenceInterval,
+      historyLabels: historyLabels ?? this.historyLabels,
     );
   }
 }

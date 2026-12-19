@@ -56,38 +56,34 @@ void main() {
     expect(sharedFile().existsSync(), isTrue,
         reason: 'общий файл создан экспортом');
     // После checkpoint + копии файлы побайтово совпадают.
-    expect(await sharedFile().readAsBytes(),
-        await workingFile().readAsBytes());
+    expect(await sharedFile().readAsBytes(), await workingFile().readAsBytes());
   });
 
-  test('importShared: внешняя версия с более новым поколением заменяет '
-      'рабочую копию', () async {
+  test('importShared: формально новый номер не затирает другую ветку',
+      () async {
     final sync = container.read(dbSyncServiceProvider);
     final repo = container.read(tasksRepositoryProvider);
 
     await repo.createTask(title: 'X');
     await sync.exportShared();
-    // «Другая машина»: версия общего файла только с X, но её поколение
-    // НОВЕЕ нашего (см. revision_sync_test для устаревшего случая).
     final savedCopy = File('${shared.path}/saved.sqlite');
     await sharedFile().copy(savedCopy.path);
 
     await repo.createTask(title: 'Y');
     await sync.exportShared(); // общий файл: X + Y, ревизия 2
 
-    // Внешняя замена: Syncthing притащил версию только с X, но её
-    // поколение (99) новее нашего — ревизия решает, не mtime.
+    // У старой ветки искусственно подняли номер, но хеши показывают, что
+    // текущая X+Y от неё не произошла. Только номер не даёт права потерять Y.
     setRevision(savedCopy, 99);
     await savedCopy.copy(sharedFile().path);
     await savedCopy.delete();
-    await sync.importShared();
+    final outcome = await sync.importShared();
 
-    // importShared пересоздаёт БД — читаем свежий репозиторий.
-    final titles = (await container
-            .read(tasksRepositoryProvider)
-            .watchActive()
-            .first)
-        .map((t) => t.title);
-    expect(titles, ['X'], reason: 'рабочая копия заменена внешней версией');
+    expect(outcome, ImportOutcome.conflict);
+    final titles =
+        (await container.read(tasksRepositoryProvider).watchActive().first)
+            .map((t) => t.title);
+    expect(titles, containsAll(['X', 'Y']),
+        reason: 'конфликт сохранён отдельно, рабочая копия не потеряла Y');
   });
 }

@@ -111,48 +111,27 @@ void main() {
         reason: 'B подхватил новое поколение на лету, без перезапуска');
   }, timeout: const Timeout(Duration(seconds: 60)));
 
-  test('одновременная запись: чужая версия отклонена по ревизии, '
-      'конфликт решает пользователь, устройства сходятся', () async {
+  test('одновременная запись создаёт конфликт, выбор пользователя сходится',
+      () async {
     final syncA = devA.read(dbSyncServiceProvider);
     final syncB = devB.read(dbSyncServiceProvider);
-    // Репозиторий перечитываем свежим после каждого импорта/восстановления:
-    // они пересоздают БД, и старый инстанс указывает на закрытое соединение.
     TasksRepository repo(ProviderContainer dev) =>
         dev.read(tasksRepositoryProvider);
 
-    // Общая история: A1 синхронизирована на обоих устройствах (rev 1).
     await repo(devA).createTask(title: 'A1');
     await syncA.exportShared();
     expect(await syncB.importShared(), ImportOutcome.imported);
-    expect(await titles(devB), ['A1']);
 
-    // «Офлайн-гонка»: B пишет и выгружает (rev 2)...
+    // Обе стороны независимо изменили общего предка. B выгрузилась первой;
+    // A не имеет права молча перезаписать её равной по номеру ревизией.
     await repo(devB).createTask(title: 'B1');
     await syncB.exportShared();
-    // ...а синхронизатор фиксирует конфликт и бережёт версию B в копию.
-    final conflict = File(p.join(
-        shared.path, 'taskflow.sync-conflict-20261122-120000-DEVB.sqlite'));
-    await sharedFile().copy(conflict.path);
-
-    // ...A в это же время пишет свою задачу и выгружает ПОВЕРХ.
-    // Ревизии равны (2 ≤ 2) → чужая версия отклонена как устаревшая,
-    // общий файл получает поколение A (A1+A2, rev 2).
     await repo(devA).createTask(title: 'A2');
     await syncA.exportShared();
     expect(await titles(devA), containsAll(['A1', 'A2']));
     expect(revisionOf(sharedFile()), 2);
+    expect(await syncB.importShared(), ImportOutcome.sameFile);
 
-    // B видит чужую запись поверх своей, но по ревизии (2 ≤ 2) НЕ
-    // импортирует её — свои данные не теряет.
-    expect(await syncB.importShared(), ImportOutcome.outdated);
-    final titlesBBefore = await titles(devB);
-    expect(titlesBBefore, containsAll(['A1', 'B1']));
-    expect(titlesBBefore, isNot(contains('A2')));
-
-    // Конфликтная копия подхватывается на устройстве A: там она
-    // отличается от текущей версии (у B она совпадает с его данными —
-    // там диалог молча не нужен). Пользователь A видит diff и выбирает
-    // «взять конфликтную» (версию B до перезаписи).
     File? gotConflict;
     ConflictDiff? gotDiff;
     syncA.onConflictFile = (f, d) async {
@@ -160,28 +139,134 @@ void main() {
       gotDiff = d;
     };
     await syncA.scanConflictFiles();
-    expect(gotConflict?.path, conflict.path);
+    expect(gotConflict, isNotNull);
     expect(gotDiff!.onlyInConflict.join(), contains('B1'));
     expect(gotDiff!.onlyInCurrent.join(), contains('A2'));
 
     await syncA.restoreFromBackup(gotConflict!);
     await syncA.markConflictHandled(gotConflict!);
     await syncA.purgeConflictFiles();
-    expect(conflict.existsSync(), isFalse,
-        reason: 'после разрешения конфликта копии вычищаются');
+    expect(gotConflict!.existsSync(), isFalse);
 
-    // A сходился на выбранной версии и выгрузил её новым поколением
-    // (rev 3) — иначе другие устройства отвергли бы её как устаревшую.
     final titlesA = await titles(devA);
     expect(titlesA, containsAll(['A1', 'B1']));
     expect(revisionOf(sharedFile()), 3);
 
-    // B подхватывает новое поколение (3 > 2): устройства сошлись на
-    // версии, выбранной пользователем.
-    expect(await syncB.importShared(), ImportOutcome.imported);
+    // Признак явного разрешения позволяет B принять выбранную версию,
+    // хотя её собственная ветка тоже отличалась от общего предка.
+    // Содержимое выбранной ветки на B уже есть, поэтому файл не заменяется;
+    // достаточно принять новые служебные метаданные разрешения.
+    expect(await syncB.importShared(), ImportOutcome.sameFile);
     final titlesB = await titles(devB);
     expect(titlesB, containsAll(['A1', 'B1']));
-    expect(titlesB, isNot(contains('A2')),
-        reason: 'выбор пользователя: версия B, задача A2 отброшена');
+    expect(titlesB, isNot(contains('A2')));
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('повторный экспорт без изменений не создаёт новое поколение', () async {
+    final syncA = devA.read(dbSyncServiceProvider);
+    await devA.read(tasksRepositoryProvider).createTask(title: 'A1');
+    await syncA.exportShared();
+    expect(revisionOf(sharedFile()), 1);
+
+    await syncA.exportShared();
+
+    expect(revisionOf(sharedFile()), 1,
+        reason: 'служебный экспорт не должен делать старое содержимое новее');
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('устаревшее устройство не воскрешает удаление при равной ревизии',
+      () async {
+    final syncA = devA.read(dbSyncServiceProvider);
+    final syncB = devB.read(dbSyncServiceProvider);
+    final repoA = devA.read(tasksRepositoryProvider);
+    await repoA.createTask(title: 'Оставить');
+    await repoA.createTask(title: 'Удалить');
+    await syncA.exportShared();
+    expect(await syncB.importShared(), ImportOutcome.imported);
+
+    await repoA.deleteTask(
+        (await devA.read(tasksRepositoryProvider).watchActive().first)
+            .firstWhere((task) => task.title == 'Удалить')
+            .id);
+    await syncA.exportShared();
+    expect(revisionOf(sharedFile()), 2);
+
+    // B пропустил пакет A, но его служебные экспорты уже подняли локальную
+    // ревизию до того же номера. Содержимое B при этом осталось старым.
+    await devB.read(dbProvider).customStatement(
+        "UPDATE settings SET value = '2' WHERE key = 'db_revision'");
+    await syncB.exportShared();
+
+    // На B конфликт ещё предстоит разрешить, но общая версия с удалением
+    // осталась нетронутой и A ничего не воскресила обратно.
+    expect(await titles(devB), contains('Удалить'));
+    expect(revisionOf(sharedFile()), 2);
+    expect(await syncA.importShared(), isNot(ImportOutcome.imported));
+    expect(await titles(devA), ['Оставить']);
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('tombstone удаляет задачу из формально более новой legacy-ветки',
+      () async {
+    final syncA = devA.read(dbSyncServiceProvider);
+    final syncB = devB.read(dbSyncServiceProvider);
+    final repoA = devA.read(tasksRepositoryProvider);
+    await repoA.createTask(title: 'Оставить');
+    await repoA.createTask(title: 'Удалить');
+    await syncA.exportShared();
+    expect(await syncB.importShared(), ImportOutcome.imported);
+
+    await repoA.deleteTask(
+        (await devA.read(tasksRepositoryProvider).watchActive().first)
+            .firstWhere((task) => task.title == 'Удалить')
+            .id);
+    await syncA.exportShared();
+
+    // Имитация старого приложения на B: номер искусственно выше, контентных
+    // метаданных ещё нет, а удалённая строка осталась в файле.
+    final dbB = devB.read(dbProvider);
+    await dbB.customStatement(
+        "UPDATE settings SET value = '3' WHERE key = 'db_revision'");
+    await dbB.customStatement(
+        "DELETE FROM settings WHERE key IN ('db_content_hash', 'db_base_hash', 'db_resolution')");
+    await dbB.customStatement('PRAGMA wal_checkpoint(TRUNCATE)');
+    await (await syncB.workingFile()).copy(sharedFile().path);
+
+    expect(await syncA.importShared(), ImportOutcome.imported);
+    expect(await titles(devA), ['Оставить']);
+    await syncA.exportShared();
+    expect(revisionOf(sharedFile()), 4);
+
+    expect(await syncB.importShared(), ImportOutcome.imported);
+    expect(await titles(devB), ['Оставить']);
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('устаревшая на несколько экспортов копия не считается конфликтом',
+      () async {
+    final syncA = devA.read(dbSyncServiceProvider);
+    final syncB = devB.read(dbSyncServiceProvider);
+    final repoA = devA.read(tasksRepositoryProvider);
+
+    await repoA.createTask(title: 'A1');
+    await syncA.exportShared();
+    expect(await syncB.importShared(), ImportOutcome.imported);
+    final stale = File(p.join(docsA.path, 'stale.sqlite'));
+    await sharedFile().copy(stale.path);
+
+    // B не писала в БД, а A успела создать два новых поколения. Возврат
+    // файла rev1 — отставание на два шага, а не параллельная правка на B.
+    await repoA.createTask(title: 'A2');
+    await syncA.exportShared();
+    await repoA.createTask(title: 'A3');
+    await syncA.exportShared();
+    expect(revisionOf(sharedFile()), 3);
+
+    await stale.copy(sharedFile().path);
+    expect(await syncA.importShared(), ImportOutcome.outdated);
+    expect(await titles(devA), containsAll(['A1', 'A2', 'A3']));
+
+    await syncA.exportShared();
+    expect(revisionOf(sharedFile()), 3);
+    expect(await syncB.importShared(), ImportOutcome.imported);
+    expect(await titles(devB), containsAll(['A1', 'A2', 'A3']));
   }, timeout: const Timeout(Duration(seconds: 60)));
 }

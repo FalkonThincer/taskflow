@@ -1,7 +1,7 @@
 name: taskflow
 description: "TaskFlow — локальный офлайн-first таск-менеджер (Windows / Android / Linux)."
 publish_to: "none"
-version: 1.9.0+12
+version: 1.9.2+14
 
 environment:
   sdk: ^3.5.0
@@ -28,6 +28,7 @@ dependencies:
   home_widget: ^0.10.0
   windows_single_instance: ^1.2.0
   package_info_plus: ^10.2.2
+  crypto: ^3.0.6
 dev_dependencies:
   flutter_test:
     sdk: flutter

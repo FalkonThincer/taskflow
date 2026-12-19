@@ -38,7 +38,8 @@ class ArchivePage extends ConsumerWidget {
                     ),
                     subtitle: Text(
                       '${t.status == TaskStatus.done ? 'Выполнена' : 'Отменена'}'
-                      '${t.completedAt != null ? ' · ${fmtDt(t.completedAt)}' : ''}',
+                      '${t.completedAt != null ? ' · ${fmtDt(t.completedAt)}' : ''}'
+                      '${t.historyLabels.isEmpty ? '' : '\nИстория: ${t.historyLabels.join(', ')}'}',
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -67,7 +68,8 @@ class ArchivePage extends ConsumerWidget {
       context: context,
       builder: (dctx) => AlertDialog(
         title: const Text('Удалить окончательно?'),
-        content: Text('«${t.title}» будет удалена без возможности возврата.'),
+        content: Text('«${t.title}» и её активные потомки будут удалены. '
+            'Выполненные потомки останутся в архиве. Действие необратимо.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.of(dctx).pop(false),
@@ -139,15 +141,13 @@ class _WeekStats extends StatelessWidget {
                             height: 16,
                             child: counts[i] > 0
                                 ? Text('${counts[i]}',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelSmall)
+                                    style:
+                                        Theme.of(context).textTheme.labelSmall)
                                 : null,
                           ),
                           Container(
                             height: max == 0 ? 2 : 2 + 34.0 * counts[i] / max,
-                            margin:
-                                const EdgeInsets.symmetric(horizontal: 3),
+                            margin: const EdgeInsets.symmetric(horizontal: 3),
                             decoration: BoxDecoration(
                               color: counts[i] > 0
                                   ? scheme.primary
@@ -157,8 +157,7 @@ class _WeekStats extends StatelessWidget {
                           ),
                           Text(
                             dayNames[
-                                (today.subtract(Duration(days: 6 - i))
-                                            .weekday -
+                                (today.subtract(Duration(days: 6 - i)).weekday -
                                         1) %
                                     7],
                             style: Theme.of(context).textTheme.labelSmall,

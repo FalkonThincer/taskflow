@@ -7,7 +7,8 @@ import 'package:taskflow/data/tasks_repository.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('миграция v6 принимает файл с существующими колонками и user_version 5',
+  test(
+      'миграции v6/v7 принимают файл с существующими колонками и user_version 5',
       () async {
     final dir = await Directory.systemTemp.createTemp('taskflow_migration_');
     final file = File('${dir.path}/taskflow.sqlite');
@@ -34,6 +35,7 @@ void main() {
     expect(tasks.map((t) => t.title), contains('Сохранить данные'));
 
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.data['user_version'], 6);
+    expect(version.data['user_version'], 7);
+    expect(tasks.single.historyLabels, isEmpty);
   });
 }

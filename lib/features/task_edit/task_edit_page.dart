@@ -350,7 +350,9 @@ class _TaskEditPageState extends ConsumerState<TaskEditPage> {
       builder: (dctx) => AlertDialog(
         title: const Text('Удалить задачу окончательно?'),
         content: const Text(
-            'Потомки будут отвязаны в общий пул. Действие необратимо.'),
+            'Активные потомки будут удалены вместе с задачей. Выполненные '
+            'останутся в архиве и будут отвязаны от удалённого родителя. '
+            'Действие необратимо.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.of(dctx).pop(false),

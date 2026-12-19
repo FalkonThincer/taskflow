@@ -10,12 +10,9 @@ import 'package:taskflow/data/tasks_repository.dart';
 /// FR-10/FR-10.1: внешняя замена общего файла (Syncthing) должна
 /// перечитывать задачи НА ЛЕТУ, без перезапуска приложения.
 ///
-/// Два регрессионных сценария:
-/// A. Замена вне окна подавления — watcher обязан подхватить её за
-///    несколько секунд.
-/// B. Замена в окне подавления собственных записей — отложенный экспорт
-///    не имеет права молча затереть чужие изменения: он обязан
-///    обнаружить внешний отпечаток и импортировать его (LWW).
+/// Регрессионный сценарий: замена вне окна подавления — watcher обязан
+/// подхватить её за несколько секунд. Гонка внутри окна подавления
+/// проверяется отдельным набором в suppressed_sync_test.dart.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -105,7 +102,9 @@ void main() {
       () async {
     final sync = container.read(dbSyncServiceProvider);
     await sync.start();
-    await container.read(tasksRepositoryProvider).createTask(title: 'Локальная');
+    await container
+        .read(tasksRepositoryProvider)
+        .createTask(title: 'Локальная');
 
     await waitForExportAndSuppression();
 
@@ -117,24 +116,5 @@ void main() {
     final titles = await waitForTitles(['Внешняя']);
     expect(titles, ['Внешняя'],
         reason: 'внешняя версия файла подхвачена watcherом на лету');
-  }, timeout: const Timeout(Duration(seconds: 90)));
-
-  test('B: экспорт не затирает внешнюю замену в окне подавления (LWW)',
-      () async {
-    final sync = container.read(dbSyncServiceProvider);
-    await sync.start();
-    await container.read(tasksRepositoryProvider).createTask(title: 'Локальная');
-
-    // Заменяем общий файл СРАЗУ после записи: отложенный экспорт (3 с)
-    // ещё не сработал и обязан увидеть чужой отпечаток.
-    final foreign = await makeForeignDb('Внешняя');
-    await sharedFile().delete().catchError((_) => sharedFile());
-    await foreign.copy(sharedFile().path);
-    await foreign.delete();
-
-    final titles = await waitForTitles(['Внешняя']);
-    expect(titles, ['Внешняя'],
-        reason: 'экспорт обнаружил внешнее изменение и импортировал его, '
-            'а не затёр локальной версией');
   }, timeout: const Timeout(Duration(seconds: 90)));
 }
