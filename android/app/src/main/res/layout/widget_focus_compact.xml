@@ -19,6 +19,40 @@
         android:orientation="vertical"
         android:padding="10dp">
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="32dp"
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/widget_create_task"
+                android:layout_width="36dp"
+                android:layout_height="32dp"
+                android:background="@null"
+                android:contentDescription="Создать задачу"
+                android:padding="6dp"
+                android:src="@drawable/widget_ic_add" />
+
+            <ImageButton
+                android:id="@+id/widget_complete_focus"
+                android:layout_width="36dp"
+                android:layout_height="32dp"
+                android:background="@null"
+                android:contentDescription="Завершить фокусную"
+                android:padding="6dp"
+                android:src="@drawable/widget_ic_check" />
+
+            <ImageButton
+                android:id="@+id/widget_open_settings"
+                android:layout_width="36dp"
+                android:layout_height="32dp"
+                android:background="@null"
+                android:contentDescription="Настройки виджета"
+                android:padding="6dp"
+                android:src="@drawable/widget_ic_settings" />
+        </LinearLayout>
+
         <TextView
             android:id="@+id/focus_title"
             android:layout_width="match_parent"

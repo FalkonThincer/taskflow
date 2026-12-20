@@ -1,12 +1,15 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/notifications/notification_service.dart';
 import '../data/sync/db_sync.dart';
 import '../data/tasks_repository.dart';
 import '../data/widget_updater.dart';
+import '../features/common/close_parent_dialog.dart';
+import '../features/task_edit/task_edit_page.dart';
 import 'router.dart';
 
 /// Единая тема приложения. Явный фон AppBar нужен глобально: в Material 3
@@ -37,20 +40,27 @@ class TaskflowApp extends ConsumerStatefulWidget {
 
 class _TaskflowAppState extends ConsumerState<TaskflowApp>
     with WidgetsBindingObserver {
+  static const _widgetActions = MethodChannel('taskflow/widget_actions');
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (Platform.isAndroid) {
+      _widgetActions.setMethodCallHandler(_onWidgetActionSignal);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // FR-10.2: стартовый скан конфликтных копий в db_sync мог пройти
       // до появления контекста навигатора — повторяем после первого
       // кадра, чтобы диалог выбора версии точно был показан.
       ref.read(dbSyncServiceProvider).scanConflictFiles();
+      if (Platform.isAndroid) _consumeWidgetAction();
     });
   }
 
   @override
   void dispose() {
+    if (Platform.isAndroid) _widgetActions.setMethodCallHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -66,6 +76,57 @@ class _TaskflowAppState extends ConsumerState<TaskflowApp>
     }
   }
 
+  Future<void> _onWidgetActionSignal(MethodCall call) async {
+    if (call.method == 'widgetAction') await _consumeWidgetAction();
+  }
+
+  Future<void> _consumeWidgetAction() async {
+    if (!mounted) return;
+    final String? action;
+    try {
+      action = await _widgetActions.invokeMethod<String>(
+        'consumePendingWidgetAction',
+      );
+    } on PlatformException catch (e) {
+      debugPrint('[widget] не удалось получить действие: $e');
+      return;
+    }
+    if (action == null || !mounted) return;
+    final ctx = appRouter.routerDelegate.navigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    switch (action) {
+      case 'create':
+        await showTaskEditDialog(ctx);
+      case 'complete':
+        await _completeFocus(ctx);
+      case 'settings':
+        appRouter.go('/settings');
+      default:
+        debugPrint('[widget] неизвестное действие: $action');
+    }
+  }
+
+  Future<void> _completeFocus(BuildContext ctx) async {
+    final task = ref.read(focusTaskProvider);
+    if (task == null) {
+      ScaffoldMessenger.of(ctx).showSnackBar(
+        const SnackBar(content: Text('Сейчас нет фокусной задачи')),
+      );
+      return;
+    }
+    try {
+      await ref.read(tasksRepositoryProvider).completeTask(task.id);
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx)
+            .showSnackBar(SnackBar(content: Text('Выполнено: ${task.title}')));
+      }
+    } on StateError {
+      // У родителя с активными дочерними задачами сохраняется обычный
+      // диалог выбора: завершить ветку или оставить детей активными.
+      if (ctx.mounted) await showCloseParentDialog(ctx, ref, task);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings =
@@ -76,7 +137,8 @@ class _TaskflowAppState extends ConsumerState<TaskflowApp>
     // мобильную вёрстку без пересборки под Android. Дебаг-функция:
     // доступна только при включённом режиме отладки (меню трея), сам
     // переключатель — по правому клику на окне приложения.
-    final phoneEmulation = isDesktop &&
+    final phoneEmulation =
+        isDesktop &&
         settings['debug_mode'] == '1' &&
         settings['phone_emulation'] == '1';
 
@@ -96,8 +158,10 @@ class _TaskflowAppState extends ConsumerState<TaskflowApp>
         final mq = MediaQuery.of(context);
         result = MediaQuery(
           data: mq.copyWith(
-            textScaler:
-                mq.textScaler.clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
+            textScaler: mq.textScaler.clamp(
+              minScaleFactor: 0.85,
+              maxScaleFactor: 1.15,
+            ),
           ),
           child: result,
         );
@@ -124,11 +188,7 @@ class _PhoneFrame extends StatelessWidget {
           fit: BoxFit.contain,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(28),
-            child: SizedBox(
-              width: 390,
-              height: 844,
-              child: child,
-            ),
+            child: SizedBox(width: 390, height: 844, child: child),
           ),
         ),
       ),

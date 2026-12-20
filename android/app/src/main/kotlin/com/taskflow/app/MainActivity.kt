@@ -11,9 +11,14 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        const val WIDGET_ACTION_EXTRA = "taskflow_widget_action"
+    }
+
     private val channelName = "taskflow/storage"
     private val reqCodeStorage = 4201
     private var pendingResult: MethodChannel.Result? = null
+    private var widgetActionsChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -38,6 +43,32 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // Кнопки виджета открывают приложение и передают одноразовое действие.
+        // Само изменение задач выполняет Dart-репозиторий, а не отдельное
+        // нативное подключение к синхронизируемой БД.
+        widgetActionsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "taskflow/widget_actions",
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "consumePendingWidgetAction" -> {
+                        val action = intent.getStringExtra(WIDGET_ACTION_EXTRA)
+                        intent.removeExtra(WIDGET_ACTION_EXTRA)
+                        result.success(action)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getStringExtra(WIDGET_ACTION_EXTRA) != null) {
+            widgetActionsChannel?.invokeMethod("widgetAction", null)
+        }
     }
 
     private fun isIgnoringBatteryOptimizations(): Boolean {

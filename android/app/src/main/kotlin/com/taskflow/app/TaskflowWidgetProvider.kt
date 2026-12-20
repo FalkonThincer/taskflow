@@ -72,6 +72,18 @@ class TaskflowWidgetProvider : HomeWidgetProvider() {
         views.setTextViewText(R.id.focus_title, title)
         views.setInt(R.id.widget_background, "setImageAlpha", opacity * 255 / 100)
         views.setOnClickPendingIntent(R.id.widget_root, openAppIntent(context, id))
+        views.setOnClickPendingIntent(
+            R.id.widget_create_task,
+            openAppIntent(context, id, "create"),
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_complete_focus,
+            openAppIntent(context, id, "complete"),
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_open_settings,
+            openAppIntent(context, id, "settings"),
+        )
 
         if (compact) {
             views.setInt(R.id.focus_title, "setMaxLines", if (height < 100) 1 else 2)
@@ -120,11 +132,28 @@ class TaskflowWidgetProvider : HomeWidgetProvider() {
         manager.updateAppWidget(id, views)
     }
 
-    private fun openAppIntent(context: Context, widgetId: Int): PendingIntent {
+    private fun openAppIntent(
+        context: Context,
+        widgetId: Int,
+        action: String? = null,
+    ): PendingIntent {
+        val actionCode = when (action) {
+            "create" -> 1
+            "complete" -> 2
+            "settings" -> 3
+            else -> 0
+        }
         val intent = Intent(context, MainActivity::class.java)
+        if (action != null) {
+            // action участвует в сравнении Intent, extras — нет. Вместе с
+            // отдельным requestCode это исключает переиспользование чужого
+            // PendingIntent у кнопок одного и того же виджета.
+            intent.action = "com.taskflow.app.widget.$action"
+            intent.putExtra(MainActivity.WIDGET_ACTION_EXTRA, action)
+        }
         return PendingIntent.getActivity(
             context,
-            widgetId,
+            widgetId * 10 + actionCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

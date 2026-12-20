@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -14,8 +15,9 @@ import '../../ui/format.dart';
 import 'api_section.dart';
 import 'db_dir_dialog.dart';
 
-final _packageInfoProvider =
-    FutureProvider<PackageInfo>((ref) => PackageInfo.fromPlatform());
+final _packageInfoProvider = FutureProvider<PackageInfo>(
+  (ref) => PackageInfo.fromPlatform(),
+);
 
 /// Настройки (FR-6, FR-8, FR-10): уведомления, формула фокуса,
 /// файл данных (FR-10), API (FR-11).
@@ -71,22 +73,27 @@ class SettingsPage extends ConsumerWidget {
               final picked = await showTimePicker(
                 context: context,
                 initialTime: TimeOfDay(
-                    hour: dailyMinutes ~/ 60, minute: dailyMinutes % 60),
+                  hour: dailyMinutes ~/ 60,
+                  minute: dailyMinutes % 60,
+                ),
               );
               if (picked != null) {
-                await repo.set('daily_focus_minutes',
-                    '${picked.hour * 60 + picked.minute}');
+                await repo.set(
+                  'daily_focus_minutes',
+                  '${picked.hour * 60 + picked.minute}',
+                );
               }
             },
           ),
           ListTile(
             leading: const Icon(Icons.bug_report_outlined),
             title: const Text('Проверить уведомления'),
-            subtitle:
-                const Text('Пробное уведомление + состояние планировщика'),
+            subtitle: const Text(
+              'Пробное уведомление + состояние планировщика',
+            ),
             onTap: () => _diagnoseNotifications(context, ref),
           ),
-          if (Platform.isAndroid) const _AndroidNotificationHealth(),
+          if (Platform.isAndroid) const AndroidNotificationHealth(),
           const Divider(),
           ListTile(
             leading: const Icon(Icons.event_outlined),
@@ -158,8 +165,9 @@ class SettingsPage extends ConsumerWidget {
               secondary: const Icon(Icons.minimize),
               title: const Text('Сворачивать в трей при закрытии'),
               subtitle: const Text(
-                  'Окно прячется в системный трей, приложение продолжает '
-                  'работать и показывать напоминания. Выход — через меню трея'),
+                'Окно прячется в системный трей, приложение продолжает '
+                'работать и показывать напоминания. Выход — через меню трея',
+              ),
               value: settings['tray_on_close'] != '0',
               onChanged: (v) async {
                 await repo.set('tray_on_close', v ? '1' : '0');
@@ -192,7 +200,8 @@ class SettingsPage extends ConsumerWidget {
             leading: const Icon(Icons.cleaning_services_outlined),
             title: const Text('Автоочистка архива'),
             subtitle: const Text(
-                'Окончательно удалять выполненные задачи старше N дней'),
+              'Окончательно удалять выполненные задачи старше N дней',
+            ),
             trailing: DropdownButton<int>(
               value:
                   int.tryParse(settings['archive_autoclean_days'] ?? '') ?? 0,
@@ -260,54 +269,72 @@ Future<void> _diagnoseNotifications(BuildContext context, WidgetRef ref) async {
 /// Плитки здоровья уведомлений на Android (FR-8): право на точные
 /// alarm'ы и исключение из оптимизации батареи. Без них в режиме
 /// энергосбережения напоминания приходят с опозданием.
-class _AndroidNotificationHealth extends ConsumerStatefulWidget {
-  const _AndroidNotificationHealth();
+class AndroidNotificationHealth extends ConsumerStatefulWidget {
+  const AndroidNotificationHealth({super.key});
 
   @override
-  ConsumerState<_AndroidNotificationHealth> createState() =>
+  ConsumerState<AndroidNotificationHealth> createState() =>
       _AndroidNotificationHealthState();
 }
 
 class _AndroidNotificationHealthState
-    extends ConsumerState<_AndroidNotificationHealth> {
-  int _tick = 0; // инкремент → переспросить статусы после возврата из системы
+    extends ConsumerState<AndroidNotificationHealth> {
+  late Future<bool> _exactAlarmsFuture;
+  late Future<bool> _batteryFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshStatuses();
+  }
+
+  void _refreshStatuses() {
+    final notifications = ref.read(notificationServiceProvider);
+    _exactAlarmsFuture = () async {
+      await notifications.refreshExactAlarmsPermission();
+      return notifications.canExactAlarms;
+    }();
+    _batteryFuture = BatteryOptimization.isIgnoring();
+  }
+
+  void _refreshStatusesAfterReturn() {
+    if (mounted) setState(_refreshStatuses);
+  }
 
   @override
   Widget build(BuildContext context) {
     final notifications = ref.read(notificationServiceProvider);
     return Column(
-      key: ValueKey(_tick),
       children: [
         FutureBuilder<bool>(
-          future: () async {
-            await notifications.refreshExactAlarmsPermission();
-            return notifications.canExactAlarms;
-          }(),
+          future: _exactAlarmsFuture,
           builder: (context, snap) => ListTile(
             leading: const Icon(Icons.alarm),
             title: const Text('Точные напоминания'),
-            subtitle: Text(snap.data == true
-                ? 'Разрешены — система доставит вовремя'
-                : 'Не разрешены: в энергосбережении напоминания '
-                    'опаздывают. Нажмите, чтобы открыть системный экран'),
+            // Две строки и до, и после ответа платформы: изменение высоты
+            // выше текущего viewport срывает обратную прокрутку ListView.
+            subtitle: Text(
+              '${!snap.hasData ? 'Проверка состояния…' : snap.data! ? 'Разрешены' : 'Не разрешены — могут опаздывать'}\n'
+              'Нажмите, чтобы открыть системный экран',
+            ),
             onTap: () async {
               await notifications.requestExactAlarms();
-              if (mounted) setState(() => _tick++);
+              _refreshStatusesAfterReturn();
             },
           ),
         ),
         FutureBuilder<bool>(
-          future: BatteryOptimization.isIgnoring(),
+          future: _batteryFuture,
           builder: (context, snap) => ListTile(
             leading: const Icon(Icons.battery_saver_outlined),
             title: const Text('Оптимизация батареи'),
-            subtitle: Text(snap.data == true
-                ? 'TaskFlow исключён из оптимизации'
-                : 'TaskFlow под оптимизацией: Doze может откладывать '
-                    'напоминания. Нажмите, чтобы открыть системный диалог'),
+            subtitle: Text(
+              '${!snap.hasData ? 'Проверка состояния…' : snap.data! ? 'Оптимизация отключена' : 'Исключение не предоставлено'}\n'
+              'Нажмите, чтобы открыть системный экран',
+            ),
             onTap: () async {
               await BatteryOptimization.requestExemption();
-              if (mounted) setState(() => _tick++);
+              _refreshStatusesAfterReturn();
             },
           ),
         ),
@@ -373,11 +400,13 @@ class _DbFileSectionState extends ConsumerState<_DbFileSection> {
         ListTile(
           leading: const Icon(Icons.backup_outlined),
           title: const Text('Создать резервную копию'),
-          subtitle: Text(_status ??
-              (sync.lastExternalReload != null
-                  ? 'Внешняя версия подхвачена: '
-                      '${fmtDt(sync.lastExternalReload)}'
-                  : 'Автокопии: 5 последних, ротация при запуске')),
+          subtitle: Text(
+            _status ??
+                (sync.lastExternalReload != null
+                    ? 'Внешняя версия подхвачена: '
+                        '${fmtDt(sync.lastExternalReload)}'
+                    : 'Автокопии: 5 последних, ротация при запуске'),
+          ),
           onTap: () async {
             final backup = await sync.backupNow();
             if (mounted) {
@@ -388,15 +417,17 @@ class _DbFileSectionState extends ConsumerState<_DbFileSection> {
         ListTile(
           leading: const Icon(Icons.restore),
           title: const Text('Восстановить из резервной копии'),
-          subtitle:
-              const Text('Текущие данные будут заменены выбранной копией'),
+          subtitle: const Text(
+            'Текущие данные будут заменены выбранной копией',
+          ),
           onTap: () => _restore(sync),
         ),
         ListTile(
           leading: const Icon(Icons.health_and_safety_outlined),
           title: const Text('Проверить доступность БД'),
           subtitle: const Text(
-              'Папка, права записи, файл базы, соединение — если задачи не сохраняются, начните отсюда'),
+            'Папка, права записи, файл базы, соединение — если задачи не сохраняются, начните отсюда',
+          ),
           onTap: () => _diagnose(sync),
         ),
       ],
@@ -438,8 +469,12 @@ class _DbFileSectionState extends ConsumerState<_DbFileSection> {
     if (!mounted) return;
     final result = await showDbDirDialog(context, ref);
     if (!mounted || result == null) return;
-    final status =
-        await applyDbDirChoice(context, ref, result, currentPath: current);
+    final status = await applyDbDirChoice(
+      context,
+      ref,
+      result,
+      currentPath: current,
+    );
     if (!mounted || status == null) return;
     setState(() => _status = status);
     // Дублируем заметным SnackBar: раньше ошибка уходила только в подпись
@@ -480,9 +515,11 @@ class _DbFileSectionState extends ConsumerState<_DbFileSection> {
       context: context,
       builder: (dctx) => AlertDialog(
         title: const Text('Восстановление'),
-        content: Text('Текущие данные будут заменены копией '
-            '${chosen.uri.pathSegments.last}. Перед этим будет создана '
-            'страховочная копия текущего состояния.'),
+        content: Text(
+          'Текущие данные будут заменены копией '
+          '${chosen.uri.pathSegments.last}. Перед этим будет создана '
+          'страховочная копия текущего состояния.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dctx).pop(false),
@@ -500,7 +537,8 @@ class _DbFileSectionState extends ConsumerState<_DbFileSection> {
       await sync.restoreFromBackup(chosen);
       if (mounted) {
         setState(
-            () => _status = 'Восстановлено из ${chosen.uri.pathSegments.last}');
+          () => _status = 'Восстановлено из ${chosen.uri.pathSegments.last}',
+        );
       }
     } catch (e) {
       if (mounted) setState(() => _status = 'Ошибка восстановления: $e');
@@ -517,11 +555,13 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-      child: Text(title,
-          style: Theme.of(context)
-              .textTheme
-              .labelLarge
-              ?.copyWith(color: Theme.of(context).colorScheme.primary)),
+      child: Text(
+        title,
+        style: Theme.of(context)
+            .textTheme
+            .labelLarge
+            ?.copyWith(color: Theme.of(context).colorScheme.primary),
+      ),
     );
   }
 }
@@ -552,20 +592,189 @@ class _SliderSetting extends StatefulWidget {
 class _SliderSettingState extends State<_SliderSetting> {
   late double _value = widget.value;
 
+  void _change(double value) => setState(() => _value = value);
+
   @override
   Widget build(BuildContext context) {
     return ListTile(
       leading: Icon(widget.icon),
       title: Text(widget.label),
-      subtitle: Slider(
-        value: _value,
-        min: widget.min,
-        max: widget.max,
-        divisions: widget.divisions,
-        onChanged: (v) => setState(() => _value = v),
-        onChangeEnd: widget.onSaved,
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: _ScrollFriendlySlider(
+          label: widget.label,
+          value: _value,
+          min: widget.min,
+          max: widget.max,
+          divisions: widget.divisions,
+          onChanged: _change,
+          onSave: () => widget.onSaved(_value),
+        ),
       ),
-      trailing: Text(_value.toStringAsFixed(1)),
+      trailing: SizedBox(
+        width: 44,
+        child: Text(_value.toStringAsFixed(1), textAlign: TextAlign.center),
+      ),
     );
+  }
+}
+
+/// Slider с привычным tap-and-slide, который не участвует в конкуренции
+/// жестов с ListView: вертикальную прокрутку невозможно перехватить.
+class _ScrollFriendlySlider extends StatefulWidget {
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final int? divisions;
+  final ValueChanged<double> onChanged;
+  final VoidCallback onSave;
+
+  const _ScrollFriendlySlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    this.divisions,
+    required this.onChanged,
+    required this.onSave,
+  });
+
+  @override
+  State<_ScrollFriendlySlider> createState() => _ScrollFriendlySliderState();
+}
+
+class _ScrollFriendlySliderState extends State<_ScrollFriendlySlider> {
+  double _width = 0;
+  double? _initialValue;
+
+  void _updateFromPosition(double dx) {
+    if (_width <= 0) return;
+    final fraction = (dx / _width).clamp(0.0, 1.0);
+    var next = widget.min + (widget.max - widget.min) * fraction;
+    if (widget.divisions != null) {
+      final step = (widget.max - widget.min) / widget.divisions!;
+      next = widget.min + ((next - widget.min) / step).round() * step;
+    }
+    next = next.clamp(widget.min, widget.max);
+    // Убираем накопленную погрешность double на дискретных шагах.
+    widget.onChanged(double.parse(next.toStringAsFixed(10)));
+  }
+
+  void _onHorizontalStart(DragStartDetails details) {
+    _initialValue = widget.value;
+    _updateFromPosition(details.localPosition.dx);
+  }
+
+  void _onHorizontalEnd(DragEndDetails details) {
+    widget.onSave();
+    _initialValue = null;
+  }
+
+  void _onHorizontalCancel() {
+    final initialValue = _initialValue;
+    if (initialValue != null) widget.onChanged(initialValue);
+    _initialValue = null;
+  }
+
+  bool _isPointerOnThumb(Offset localPosition) {
+    if (_width <= 0) return false;
+    final fraction = ((widget.value - widget.min) / (widget.max - widget.min))
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final thumbX = _width * fraction;
+    // Дорожка остаётся доступной для касания и вертикальной прокрутки,
+    // а горизонтальный drag стартует только с самого бегунка.
+    return (localPosition.dx - thumbX).abs() <= 32;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _width = constraints.maxWidth;
+        return RawGestureDetector(
+          key: ValueKey('setting-slider-${widget.label}'),
+          behavior: HitTestBehavior.opaque,
+          gestures: {
+            TapGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+              () => TapGestureRecognizer(),
+              (recognizer) => recognizer.onTapUp = (details) {
+                _updateFromPosition(details.localPosition.dx);
+                widget.onSave();
+              },
+            ),
+            _SliderHorizontalDragGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                    _SliderHorizontalDragGestureRecognizer>(
+              () => _SliderHorizontalDragGestureRecognizer(
+                isPointerOnThumb: _isPointerOnThumb,
+              )..dragStartBehavior = DragStartBehavior.down,
+              (recognizer) {
+                recognizer
+                  ..onStart = _onHorizontalStart
+                  ..onUpdate = ((details) {
+                    _updateFromPosition(details.localPosition.dx);
+                  })
+                  ..onEnd = _onHorizontalEnd
+                  ..onCancel = _onHorizontalCancel;
+              },
+            ),
+          },
+          child: IgnorePointer(
+            // Стандартные Semantics и внешний вид Slider сохраняются.
+            child: Slider(
+              value: widget.value,
+              min: widget.min,
+              max: widget.max,
+              divisions: widget.divisions,
+              onChanged: widget.onChanged,
+              onChangeEnd: (_) => widget.onSave(),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Побеждает в gesture arena только при явно горизонтальном движении.
+/// Увеличенный порог оставляет вертикальному Scrollable возможность забрать
+/// жест, даже если палец сначала немного сместился в сторону.
+class _SliderHorizontalDragGestureRecognizer
+    extends HorizontalDragGestureRecognizer {
+  _SliderHorizontalDragGestureRecognizer({required this.isPointerOnThumb});
+
+  final bool Function(Offset localPosition) isPointerOnThumb;
+  Offset? _origin;
+
+  @override
+  bool isPointerAllowed(PointerEvent event) {
+    // Не вступаем в gesture arena вовсе, если палец лёг на дорожку мимо
+    // бегунка: иначе раннее диагональное смещение может заблокировать скролл.
+    if (event is PointerDownEvent && !isPointerOnThumb(event.localPosition)) {
+      return false;
+    }
+    return super.isPointerAllowed(event);
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _origin = event.position;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    final origin = _origin;
+    if (origin == null) return false;
+    final delta = lastPosition.global - origin;
+    final horizontalSlop = (deviceTouchSlop ?? kTouchSlop) * 1.5;
+    return delta.dx.abs() >= horizontalSlop &&
+        delta.dx.abs() >= delta.dy.abs() * 2;
   }
 }
