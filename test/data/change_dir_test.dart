@@ -7,7 +7,8 @@ import 'package:taskflow/data/sync/db_sync.dart';
 import 'package:taskflow/data/tasks_repository.dart';
 
 /// Воспроизведение бага: смена папки данных на НЕсуществующую папку
-/// (и на существующую пустую) должна создать папку, перенести БД и бэкапы.
+/// (и на существующую пустую) должна создать папку и перенести БД.
+/// Резервные копии живут в приватном каталоге, независимо от общей папки.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -59,7 +60,7 @@ void main() {
     expect(prefs.getString('db_dir'), dirB.path);
   });
 
-  test('changeDir переносит бэкапы, не затирая существующие', () async {
+  test('changeDir не переносит legacy-бэкапы в общую папку', () async {
     final sync = container.read(dbSyncServiceProvider);
     final db = container.read(dbProvider);
     await db.customSelect('SELECT 1').get();
@@ -72,18 +73,21 @@ void main() {
     await File('${dirA.path}/taskflow.manual-20260101-000000.sqlite')
         .writeAsString('manual-A');
 
-    await sync.changeDir(dirB.path,
-        ifExists: ExistingFileAction.useExisting);
+    await sync.changeDir(dirB.path, ifExists: ExistingFileAction.useExisting);
 
-    expect(
-        await File('${dirB.path}/taskflow.backup-1.sqlite').readAsString(),
+    expect(await File('${dirB.path}/taskflow.backup-1.sqlite').readAsString(),
         'backup-B',
         reason: 'существующий в B не затираем');
     expect(
         File('${dirB.path}/taskflow.manual-20260101-000000.sqlite')
             .existsSync(),
-        isTrue,
-        reason: 'ручная копия перенесена');
+        isFalse,
+        reason: 'новые ручные копии остаются вне Syncthing');
+    expect(
+        await File('${dirA.path}/taskflow.manual-20260101-000000.sqlite')
+            .readAsString(),
+        'manual-A',
+        reason: 'legacy-файл в старой папке не изменён');
   });
 
   test('changeDir при активных подписках UI (стримы слушают БД)', () async {

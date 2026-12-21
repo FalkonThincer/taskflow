@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:table_calendar/table_calendar.dart';
@@ -68,6 +69,9 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
 
   @override
   Widget build(BuildContext context) {
+    final isDesktop = defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS;
     final tasks = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
 
     final byDay = <DateTime, List<TaskItem>>{};
@@ -114,6 +118,11 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
             startingDayOfWeek: StartingDayOfWeek.monday,
             calendarFormat: _format,
             availableCalendarFormats: _formatNames,
+            // На desktop месяцы листаются стрелками. Стабильная сетка не даёт
+            // PageView и AnimatedSize сдвигать hit-test при коротких pan-жестах.
+            availableGestures:
+                isDesktop ? AvailableGestures.none : AvailableGestures.all,
+            sixWeekMonthsEnforced: isDesktop,
             calendarStyle: _calendarStyle,
             calendarBuilders: CalendarBuilders<TaskItem>(
               selectedBuilder: (_, day, __) => _dayCell(

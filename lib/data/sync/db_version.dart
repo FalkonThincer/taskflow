@@ -48,6 +48,16 @@ class DbVersionInfo {
 
 enum DbVersionDecision { same, import, outdated, conflict }
 
+class _DigestSink implements Sink<Digest> {
+  Digest? value;
+
+  @override
+  void add(Digest data) => value = data;
+
+  @override
+  void close() {}
+}
+
 /// Логическое версионирование БД (ARCHITECTURE.md, FR-10.1).
 ///
 /// Хеш строится по строкам всех пользовательских таблиц, а не по байтам
@@ -282,9 +292,10 @@ class DbVersioning {
   }
 
   static Future<String> _hashLive(AppDatabase db) async {
-    final output = StringBuffer();
+    final output = _DigestSink();
+    final input = sha256.startChunkedConversion(output);
     for (final table in _tableOrder.entries) {
-      output.write('|${table.key}|');
+      input.add(utf8.encode('|${table.key}|'));
       final rows = await db
           .customSelect('SELECT * FROM ${table.key} ORDER BY ${table.value}')
           .get();
@@ -293,16 +304,18 @@ class DbVersioning {
         if (table.key == 'settings') {
           if (syncMetadataKeys.contains('${data['key']}')) continue;
         }
-        output.write(jsonEncode(_canonicalRow(data)));
+        input.add(utf8.encode(jsonEncode(_canonicalRow(data))));
       }
     }
-    return sha256.convert(utf8.encode(output.toString())).toString();
+    input.close();
+    return output.value!.toString();
   }
 
   static String _hashSqlite(sqlite.Database db) {
-    final output = StringBuffer();
+    final output = _DigestSink();
+    final input = sha256.startChunkedConversion(output);
     for (final table in _tableOrder.entries) {
-      output.write('|${table.key}|');
+      input.add(utf8.encode('|${table.key}|'));
       final rows =
           db.select('SELECT * FROM ${table.key} ORDER BY ${table.value}');
       for (final row in rows) {
@@ -313,10 +326,11 @@ class DbVersioning {
         if (table.key == 'settings') {
           if (syncMetadataKeys.contains('${data['key']}')) continue;
         }
-        output.write(jsonEncode(_canonicalRow(data)));
+        input.add(utf8.encode(jsonEncode(_canonicalRow(data))));
       }
     }
-    return sha256.convert(utf8.encode(output.toString())).toString();
+    input.close();
+    return output.value!.toString();
   }
 
   static Map<String, Object?> _canonicalRow(Map<String, Object?> row) {

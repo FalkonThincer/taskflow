@@ -7,6 +7,8 @@ import 'package:taskflow/data/db/database.dart';
 import 'package:taskflow/data/sync/db_sync.dart';
 import 'package:taskflow/data/tasks_repository.dart';
 
+import 'db_test_utils.dart';
+
 /// FR-10/FR-10.1: замена в окне подавления собственных записей не должна
 /// быть затёрта отложенным экспортом. Сценарий выделен в отдельный набор,
 /// чтобы watcher и отложенные операции предыдущего теста не влияли на него.
@@ -63,8 +65,9 @@ void main() {
         final tasks =
             await container.read(tasksRepositoryProvider).watchActive().first;
         titles = tasks.map((task) => task.title).toList();
-      } on StateError {
-        continue;
+      } catch (error) {
+        if (isDatabaseReplacementError(error)) continue;
+        rethrow;
       }
       if (titles.join(',') == expected.join(',')) break;
     }

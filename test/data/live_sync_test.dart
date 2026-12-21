@@ -7,6 +7,8 @@ import 'package:taskflow/data/db/database.dart';
 import 'package:taskflow/data/sync/db_sync.dart';
 import 'package:taskflow/data/tasks_repository.dart';
 
+import 'db_test_utils.dart';
+
 /// FR-10/FR-10.1: внешняя замена общего файла (Syncthing) должна
 /// перечитывать задачи НА ЛЕТУ, без перезапуска приложения.
 ///
@@ -74,8 +76,9 @@ void main() {
         final tasks =
             await container.read(tasksRepositoryProvider).watchActive().first;
         titles = tasks.map((t) => t.title).toList();
-      } on StateError {
-        continue;
+      } catch (error) {
+        if (isDatabaseReplacementError(error)) continue;
+        rethrow;
       }
       if (titles.join(',') == expected.join(',')) break;
     }

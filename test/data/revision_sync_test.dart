@@ -212,8 +212,7 @@ void main() {
     expect(conflict.existsSync(), isFalse, reason: 'копия вычищена');
   });
 
-  test('из серии конфликтов значим только новейший, старшие удаляются',
-      () async {
+  test('все разные ветки сохраняются и показываются по очереди', () async {
     final sync = container.read(dbSyncServiceProvider);
     final repo = container.read(tasksRepositoryProvider);
     await repo.createTask(title: 'X');
@@ -228,13 +227,19 @@ void main() {
     sync.onConflictFile = (f, d) async => seen.add(p.basename(f.path));
     await sync.scanConflictFiles();
 
-    expect(seen, [p.basename(newer.path)],
-        reason: 'диалог только по новейшей копии');
-    expect(older.existsSync(), isFalse,
-        reason: 'старшие копии той же гонки удалены');
+    expect(seen, [p.basename(older.path)]);
+    expect(older.existsSync(), isTrue);
+    expect(newer.existsSync(), isTrue,
+        reason: 'непросмотренная новая ветка не удаляется');
+
+    await sync.markConflictHandled(older);
+    await sync.purgeConflictFiles();
+    await sync.scanConflictFiles();
+    expect(seen, [p.basename(older.path), p.basename(newer.path)]);
+    expect(newer.existsSync(), isTrue);
   });
 
-  test('битая конфликтная копия удаляется без колбэка', () async {
+  test('битая конфликтная копия сохраняется без колбэка', () async {
     final sync = container.read(dbSyncServiceProvider);
     final repo = container.read(tasksRepositoryProvider);
     await repo.createTask(title: 'X');
@@ -248,10 +253,44 @@ void main() {
     sync.onConflictFile = (f, d) async => called++;
     await sync.scanConflictFiles();
     expect(called, 0, reason: 'битый файл пользователю не показываем');
-    expect(broken.existsSync(), isFalse, reason: 'и не копится в папке');
+    expect(broken.existsSync(), isTrue,
+        reason: 'приложение не удаляет файл, который не смогло проверить');
 
     // Повторный скан — тоже тишина.
     await sync.scanConflictFiles();
     expect(called, 0);
+  });
+
+  test('diff видит дедлайн, проекты, теги, связи и настройки', () async {
+    final sync = container.read(dbSyncServiceProvider);
+    final repo = container.read(tasksRepositoryProvider);
+    await repo.createTask(title: 'X');
+    final task = (await repo.watchActive().first).single;
+    await sync.exportShared();
+    final conflict = File(p.join(
+        shared.path, 'taskflow.sync-conflict-20261124-100000-DEVICEID.sqlite'));
+    await sharedFile().copy(conflict.path);
+    final other = AppDatabase(conflict.path);
+    await other.customStatement(
+        'UPDATE tasks SET deadline = 1767225600000 WHERE id = ?', [task.id]);
+    await other.customStatement(
+        "INSERT INTO projects (id, name, created_at) VALUES ('p1', 'Проект', 1)");
+    await other.customStatement(
+        "INSERT INTO tags (id, name, created_at) VALUES ('t1', 'Тег', 1)");
+    await other.customStatement(
+        'INSERT INTO task_tags (task_id, tag_id) VALUES (?, ?)',
+        [task.id, 't1']);
+    await other.customStatement(
+        "INSERT INTO settings (key, value) VALUES ('user_setting', 'new')");
+    await other.customStatement('PRAGMA wal_checkpoint(TRUNCATE)');
+    await other.close();
+
+    final diff = await sync.diffConflictFile(conflict);
+
+    expect(diff.changed.join('\n'), contains('дедлайн'));
+    expect(diff.otherChanges.join('\n'), contains('Проект'));
+    expect(diff.otherChanges.join('\n'), contains('Тег'));
+    expect(diff.otherChanges.join('\n'), contains('Связь задача–тег'));
+    expect(diff.otherChanges.join('\n'), contains('Настройка'));
   });
 }

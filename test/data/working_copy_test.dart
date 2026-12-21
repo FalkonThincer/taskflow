@@ -86,4 +86,84 @@ void main() {
     expect(titles, containsAll(['X', 'Y']),
         reason: 'конфликт сохранён отдельно, рабочая копия не потеряла Y');
   });
+
+  test('no-op экспорт не меняет содержимое, ревизию и mtime', () async {
+    final sync = container.read(dbSyncServiceProvider);
+    await container.read(tasksRepositoryProvider).createTask(title: 'X');
+    await sync.exportShared();
+    final fixedMtime = DateTime(2024, 1, 2, 3, 4, 5);
+    await sharedFile().setLastModified(fixedMtime);
+    final before = await sharedFile().readAsBytes();
+    final revision = revisionOf(sharedFile());
+
+    await sync.exportShared();
+
+    expect(await sharedFile().readAsBytes(), before);
+    expect(revisionOf(sharedFile()), revision);
+    expect(sharedFile().lastModifiedSync(), fixedMtime);
+  });
+
+  test('параллельные экспорты сериализуются в одно поколение', () async {
+    final sync = container.read(dbSyncServiceProvider);
+    final repo = container.read(tasksRepositoryProvider);
+    await repo.createTask(title: 'X');
+    await sync.exportShared();
+    await repo.createTask(title: 'Y');
+
+    await Future.wait(List.generate(6, (_) => sync.exportShared()));
+
+    expect(revisionOf(sharedFile()), 2);
+    expect(await sync.importShared(), ImportOutcome.sameFile);
+  });
+
+  test('ошибка замены общего файла пробрасывается и сохраняется', () async {
+    final sync = container.read(dbSyncServiceProvider);
+    await container.read(tasksRepositoryProvider).createTask(title: 'X');
+    await Directory(sharedFile().path).create();
+
+    await expectLater(sync.exportShared(), throwsA(isA<FileSystemException>()));
+
+    expect(sync.lastSyncError, isNotNull);
+    expect(
+      shared
+          .listSync()
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.tmp')),
+      isEmpty,
+      reason: 'неудачный временный файл не остаётся в Syncthing',
+    );
+  });
+
+  test('backup создаётся только в приватном каталоге', () async {
+    final sync = container.read(dbSyncServiceProvider);
+    await container.read(tasksRepositoryProvider).createTask(title: 'X');
+
+    final backup = await sync.backupNow();
+
+    expect(backup.existsSync(), isTrue);
+    expect(backup.parent.parent.path, docs.path);
+    expect(backup.parent.path, (await sync.backupDirectory()).path);
+    expect(
+      shared.listSync().whereType<File>().where((file) =>
+          file.path.contains('backup') || file.path.contains('manual')),
+      isEmpty,
+    );
+  });
+
+  test('.stignore сохраняет пользовательские правила без дублей', () async {
+    final ignore = File('${shared.path}/.stignore');
+    await ignore.writeAsString('// моё правило\n*.user.tmp\n');
+    final sync = container.read(dbSyncServiceProvider);
+
+    await sync.start();
+    final once = await ignore.readAsString();
+    await sync.start();
+    final twice = await ignore.readAsString();
+
+    expect(once, contains('// моё правило\n*.user.tmp'));
+    expect(once, contains('taskflow.backup-*'));
+    expect(once, contains('*.sqlite-wal'));
+    expect(twice, once);
+    expect('// TASKFLOW BEGIN'.allMatches(twice), hasLength(1));
+  });
 }

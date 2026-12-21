@@ -77,8 +77,9 @@ void main() {
       try {
         t = await titles(dev);
         t.sort();
-      } on StateError {
-        continue;
+      } catch (error) {
+        if (isDatabaseReplacementError(error)) continue;
+        rethrow;
       }
       if (t.join(',') == e.join(',')) break;
     }

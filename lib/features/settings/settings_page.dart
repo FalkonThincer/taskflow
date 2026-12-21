@@ -368,8 +368,9 @@ class _DbFileSectionState extends ConsumerState<_DbFileSection> {
             builder: (context, snap) => Text(
               snap.hasData
                   ? '${snap.data!.path}\n'
-                      'В ней лежат taskflow.sqlite и резервные копии. '
-                      'Укажите синхронизируемую папку (Syncthing и т.п.) — '
+                      'В ней лежит taskflow.sqlite; резервные копии хранятся '
+                      'отдельно и не синхронизируются. Укажите общую папку '
+                      '(Syncthing и т.п.) — '
                       'изменения подхватываются сами.'
                   : '…',
             ),
@@ -408,9 +409,15 @@ class _DbFileSectionState extends ConsumerState<_DbFileSection> {
                     : 'Автокопии: 5 последних, ротация при запуске'),
           ),
           onTap: () async {
-            final backup = await sync.backupNow();
-            if (mounted) {
-              setState(() => _status = 'Копия создана: ${backup.path}');
+            try {
+              final backup = await sync.backupNow();
+              if (mounted) {
+                setState(() => _status = 'Копия создана: ${backup.path}');
+              }
+            } catch (error) {
+              if (mounted) {
+                setState(() => _status = 'Не удалось создать копию: $error');
+              }
             }
           },
         ),

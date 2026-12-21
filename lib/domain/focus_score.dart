@@ -120,6 +120,36 @@ double offsetForPosition({
   return target - base;
 }
 
+/// Ближайший момент, когда очередь может измениться без записи в БД.
+/// Экспонента непрерывна, поэтому отдельно обновляем её на границе суток;
+/// дискретные переходы (событие и истечение offset) планируются точно.
+DateTime? nextFocusChange(
+  List<TaskItem> tasks,
+  DateTime now, {
+  FocusConfig cfg = const FocusConfig(),
+}) {
+  final active = tasks.where((t) => t.status == TaskStatus.active);
+  if (active.isEmpty) return null;
+  final candidates = <DateTime>[endOfDay(now)];
+  for (final task in active) {
+    final offsetUntil = task.scoreOffsetUntil;
+    if (offsetUntil != null && offsetUntil.isAfter(now)) {
+      candidates.add(offsetUntil);
+    }
+    final start = task.scheduledAt;
+    if (start == null) continue;
+    if (task.allDay) {
+      final dayStart = DateTime(start.year, start.month, start.day);
+      if (dayStart.isAfter(now)) candidates.add(dayStart);
+    } else {
+      final windowStart = start.subtract(cfg.eventBoostWindow);
+      if (windowStart.isAfter(now)) candidates.add(windowStart);
+    }
+  }
+  candidates.sort();
+  return candidates.first;
+}
+
 /// Фокус-очередь (FR-6, FR-6.3). Порядок:
 /// 1. Ярус наступивших событий — по времени начала (раньше = выше).
 /// 2. Обычная очередь — primaryScore DESC, точный deadline ASC (NULL

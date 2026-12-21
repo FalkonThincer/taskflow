@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Directory;
 
@@ -106,16 +107,19 @@ final settingsProvider = StreamProvider<Map<String, String>>((ref) {
 });
 
 final settingsRepositoryProvider = Provider<SettingsRepository>(
-  (ref) => SettingsRepository(ref.watch(dbProvider)),
+  (ref) => SettingsRepository(
+      ref.watch(dbProvider), ref.watch(localWriteBusProvider)),
 );
 
 class SettingsRepository {
   final AppDatabase db;
-  SettingsRepository(this.db);
+  final LocalWriteBus? _writes;
+  SettingsRepository(this.db, [this._writes]);
 
-  Future<void> set(String key, String value) {
-    return db.into(db.settings).insertOnConflictUpdate(
+  Future<void> set(String key, String value) async {
+    await db.into(db.settings).insertOnConflictUpdate(
         SettingsCompanion(key: Value(key), value: Value(value)));
+    _writes?.notify();
   }
 
   Future<String?> get(String key) async {
@@ -152,20 +156,49 @@ final focusConfigProvider = Provider<FocusConfig>((ref) {
   return focusConfigFromSettings(settings);
 });
 
+/// Время для всех потребителей очереди. Timer инвалидирует только часы,
+/// не перечитывая БД: событие, истечение offset и полночь не требуют
+/// записи задачи, но меняют её место в фокусе.
+final focusClockProvider = Provider<DateTime>((ref) {
+  final now = DateTime.now();
+  final tasks = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
+  final cfg = ref.watch(focusConfigProvider);
+  final next = nextFocusChange(tasks, now, cfg: cfg);
+  if (next != null) {
+    var delay = next.difference(now);
+    if (delay.isNegative || delay == Duration.zero) {
+      delay = const Duration(milliseconds: 1);
+    }
+    final timer = Timer(delay, ref.invalidateSelf);
+    ref.onDispose(timer.cancel);
+  }
+  return now;
+});
+
+/// Единая очередь общего пула для UI, виджета и диагностики.
+final focusQueueProvider = Provider<List<TaskItem>>((ref) {
+  final tasks = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
+  return focusQueue(
+    withPoolBonuses(tasks, ref),
+    ref.watch(focusClockProvider),
+    cfg: ref.watch(focusConfigProvider),
+  );
+});
+
 /// Фокус-задача общего пула — вершина фокус-очереди (FR-6).
 final focusTaskProvider = Provider<TaskItem?>((ref) {
-  final tasks = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
-  final queue = focusQueue(withPoolBonuses(tasks, ref), DateTime.now(),
-      cfg: ref.watch(focusConfigProvider));
+  final queue = ref.watch(focusQueueProvider);
   return queue.isEmpty ? null : queue.first;
 });
 
 /// Бонус пулов по задаче (FR-3.3): taskId → сумма бонусов проекта и
 /// тегов. Архивные проекты бонуса не дают.
-final poolBonusesProvider = Provider<Map<String, double>>((ref) {
-  final projects = ref.watch(projectsProvider).value ?? const <Project>[];
-  final tags = ref.watch(tagsProvider).value ?? const <Tag>[];
-  final links = ref.watch(taskTagLinksProvider).value ?? const <TaskTag>[];
+Map<String, double> calculatePoolBonuses(
+  List<TaskItem> tasks,
+  List<Project> projects,
+  List<Tag> tags,
+  List<TaskTag> links,
+) {
   final projBonus = {
     for (final p in projects)
       if (!p.archived) p.id: p.scoreBonus.toDouble(),
@@ -176,16 +209,16 @@ final poolBonusesProvider = Provider<Map<String, double>>((ref) {
     final b = tagBonus[l.tagId] ?? 0;
     if (b != 0) byTask.update(l.taskId, (v) => v + b, ifAbsent: () => b);
   }
-  final tasks = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
   return {
     for (final t in tasks)
       t.id: (projBonus[t.projectId] ?? 0) + (byTask[t.id] ?? 0),
   };
-});
+}
 
-/// Задачи с проставленным бонусом пулов (FR-3.3) — вход для очередей.
-List<TaskItem> withPoolBonuses(List<TaskItem> tasks, Ref ref) {
-  final bonuses = ref.watch(poolBonusesProvider);
+List<TaskItem> tasksWithPoolBonuses(
+  List<TaskItem> tasks,
+  Map<String, double> bonuses,
+) {
   if (bonuses.values.every((b) => b == 0)) return tasks;
   return [
     for (final t in tasks)
@@ -195,6 +228,36 @@ List<TaskItem> withPoolBonuses(List<TaskItem> tasks, Ref ref) {
         t,
   ];
 }
+
+/// Синхронная часть единого движка: одинаково применяется к живым
+/// провайдерам, API и уведомлениям, включая все внешние бонусы и настройки.
+List<TaskItem> rankFocusTasks({
+  required List<TaskItem> tasks,
+  required Map<String, String> settings,
+  required List<Project> projects,
+  required List<Tag> tags,
+  required List<TaskTag> links,
+  DateTime? now,
+}) {
+  final bonuses = calculatePoolBonuses(tasks, projects, tags, links);
+  return focusQueue(
+    tasksWithPoolBonuses(tasks, bonuses),
+    now ?? DateTime.now(),
+    cfg: focusConfigFromSettings(settings),
+  );
+}
+
+final poolBonusesProvider = Provider<Map<String, double>>((ref) {
+  final projects = ref.watch(projectsProvider).value ?? const <Project>[];
+  final tags = ref.watch(tagsProvider).value ?? const <Tag>[];
+  final links = ref.watch(taskTagLinksProvider).value ?? const <TaskTag>[];
+  final tasks = ref.watch(activeTasksProvider).value ?? const <TaskItem>[];
+  return calculatePoolBonuses(tasks, projects, tags, links);
+});
+
+/// Задачи с проставленным бонусом пулов (FR-3.3) — вход для очередей.
+List<TaskItem> withPoolBonuses(List<TaskItem> tasks, Ref ref) =>
+    tasksWithPoolBonuses(tasks, ref.watch(poolBonusesProvider));
 
 final tagsProvider = StreamProvider<List<Tag>>((ref) {
   final db = ref.watch(dbProvider);
@@ -430,12 +493,16 @@ class TasksRepository {
             .insert(TaskTagsCompanion(taskId: Value(id), tagId: Value(tagId)));
       }
 
-      await _log(id, 'upsert', null, now);
+      final row = await (db.select(db.tasks)..where((t) => t.id.equals(id)))
+          .getSingle();
+      await _updateTaskInTransaction(
+        toDomain(row),
+        tagNames: null,
+        creating: true,
+        now: now,
+      );
     });
 
-    final row =
-        await (db.select(db.tasks)..where((t) => t.id.equals(id))).getSingle();
-    await updateTask(toDomain(row), tagNames: null, creating: true);
     _writes.notify();
     return id;
   }
@@ -459,7 +526,24 @@ class TasksRepository {
   Future<void> updateTask(TaskItem t,
       {List<String>? tagNames, bool creating = false}) async {
     final now = DateTime.now();
+    await db.transaction(() => _updateTaskInTransaction(
+          t,
+          tagNames: tagNames,
+          creating: creating,
+          now: now,
+        ));
+    _writes.notify();
+  }
 
+  /// Единая транзакционная часть create/update. Вызывается только внутри
+  /// `db.transaction`: собственная запись, теги, журнал и активные потомки
+  /// фиксируются или откатываются вместе.
+  Future<void> _updateTaskInTransaction(
+    TaskItem t, {
+    required List<String>? tagNames,
+    required bool creating,
+    required DateTime now,
+  }) async {
     if (t.parentId != null) {
       final all = await _allTasks();
       if (wouldCreateCycle(t.id, t.parentId!, all)) {
@@ -476,11 +560,8 @@ class TasksRepository {
             ..where((x) => x.id.equals(t.parentId!)))
           .getSingleOrNull();
       if (parent != null) {
-        // Проект — жёсткая привязка: поле у дочерней недоступно в UI,
-        // здесь значение всегда перезаписывается родительским.
-        if (parent.projectId != null) {
-          effective = effective.copyWith(projectId: () => parent.projectId);
-        }
+        // Проект — жёсткая привязка, включая его отсутствие у родителя.
+        effective = effective.copyWith(projectId: () => parent.projectId);
         // Теги — мягкое наследование: копируются только при создании,
         // дальше у родителя и дочерней живут независимо.
         if (creating) {
@@ -512,79 +593,69 @@ class TasksRepository {
       effective.scheduledAt ?? effective.deadline,
     );
 
-    await db.transaction(() async {
-      await (db.update(db.tasks)..where((x) => x.id.equals(effective.id)))
-          .write(TasksCompanion(
-        title: Value(effective.title),
-        notes: Value(effective.notes),
-        priority: Value(effective.priority),
-        effort: Value(effective.effort),
-        deadline:
-            Value(effective.deadline != null ? _ms(effective.deadline!) : null),
-        scheduledAt: Value(
-            effective.scheduledAt != null ? _ms(effective.scheduledAt!) : null),
-        durationMin: Value(effective.durationMin),
-        allDay: Value(effective.allDay),
-        parentId: Value(effective.parentId),
-        prepForId: const Value(null), // legacy-поле больше не используется
-        projectId: Value(effective.projectId),
-        updatedAt: Value(_ms(now)),
-        recurrenceUnit: Value(effective.recurrenceUnit?.name),
-        recurrenceInterval: Value(effective.recurrenceInterval),
-      ));
+    await (db.update(db.tasks)..where((x) => x.id.equals(effective.id)))
+        .write(TasksCompanion(
+      title: Value(effective.title),
+      notes: Value(effective.notes),
+      priority: Value(effective.priority),
+      effort: Value(effective.effort),
+      deadline:
+          Value(effective.deadline != null ? _ms(effective.deadline!) : null),
+      scheduledAt: Value(
+          effective.scheduledAt != null ? _ms(effective.scheduledAt!) : null),
+      durationMin: Value(effective.durationMin),
+      allDay: Value(effective.allDay),
+      parentId: Value(effective.parentId),
+      prepForId: const Value(null), // legacy-поле больше не используется
+      projectId: Value(effective.projectId),
+      updatedAt: Value(_ms(now)),
+      recurrenceUnit: Value(effective.recurrenceUnit?.name),
+      recurrenceInterval: Value(effective.recurrenceInterval),
+    ));
 
-      // Теги: полная замена, если передан список; при создании дочерней
-      // добавляем унаследованные от родителя (FR-4.1).
-      if (tagNames != null || inheritedTags.isNotEmpty) {
-        final base = tagNames ?? await getTagNames(effective.id);
-        final merged = <String>{...base, ...inheritedTags};
-        await (db.delete(db.taskTags)
-              ..where((x) => x.taskId.equals(effective.id)))
-            .go();
-        for (final name in merged) {
-          final tagId = await _ensureTag(name, now);
-          await db.into(db.taskTags).insert(TaskTagsCompanion(
-              taskId: Value(effective.id), tagId: Value(tagId)));
-        }
-      }
-
-      await _log(effective.id, 'upsert', null, now);
-    });
-
-    // FR-4.1: распространение на активных потомков. Дедлайн поджимается
-    // только если он позже новой границы (или отсутствует = наследуется);
-    // проект перезаписывается у всего поддерева.
-    final bound = effective.scheduledAt ?? effective.deadline;
-    if (bound != null || effective.projectId != null) {
-      final all = await _allTasks();
-      final descendants = descendantsOf(effective.id, all)
-          .where((d) => d.status == TaskStatus.active);
-      for (final d in descendants) {
-        DateTime? newDeadline = d.deadline;
-        var changed = false;
-        if (bound != null && d.scheduledAt == null) {
-          if (d.deadline == null || d.deadline!.isAfter(bound)) {
-            newDeadline = bound;
-            changed = true;
-          }
-        }
-        final newProject =
-            (effective.projectId != null && d.projectId != effective.projectId)
-                ? effective.projectId
-                : d.projectId;
-        if (newProject != d.projectId) changed = true;
-        if (!changed) continue;
-        await (db.update(db.tasks)..where((x) => x.id.equals(d.id))).write(
-          TasksCompanion(
-            deadline: Value(newDeadline != null ? _ms(newDeadline) : null),
-            projectId: Value(newProject),
-            updatedAt: Value(_ms(now)),
-          ),
-        );
-        await _log(d.id, 'upsert', null, now);
+    // Теги: полная замена, если передан список; при создании дочерней
+    // добавляем унаследованные от родителя (FR-4.1).
+    if (tagNames != null || inheritedTags.isNotEmpty) {
+      final base = tagNames ?? await getTagNames(effective.id);
+      final merged = <String>{...base, ...inheritedTags};
+      await (db.delete(db.taskTags)
+            ..where((x) => x.taskId.equals(effective.id)))
+          .go();
+      for (final name in merged) {
+        final tagId = await _ensureTag(name, now);
+        await db.into(db.taskTags).insert(TaskTagsCompanion(
+            taskId: Value(effective.id), tagId: Value(tagId)));
       }
     }
-    _writes.notify();
+
+    await _log(effective.id, 'upsert', null, now);
+
+    // FR-4.1: распространение на активных потомков в той же транзакции.
+    // Отсутствие проекта — тоже значение: очистка распространяется вниз.
+    final bound = effective.scheduledAt ?? effective.deadline;
+    final all = await _allTasks();
+    final descendants = descendantsOf(effective.id, all)
+        .where((d) => d.status == TaskStatus.active);
+    for (final d in descendants) {
+      DateTime? newDeadline = d.deadline;
+      var changed = false;
+      if (bound != null && d.scheduledAt == null) {
+        if (d.deadline == null || d.deadline!.isAfter(bound)) {
+          newDeadline = bound;
+          changed = true;
+        }
+      }
+      if (d.projectId != effective.projectId) changed = true;
+      if (!changed) continue;
+      await (db.update(db.tasks)..where((x) => x.id.equals(d.id))).write(
+        TasksCompanion(
+          deadline: Value(newDeadline != null ? _ms(newDeadline) : null),
+          projectId: Value(effective.projectId),
+          updatedAt: Value(_ms(now)),
+        ),
+      );
+      await _log(d.id, 'upsert', null, now);
+    }
   }
 
   /// Закрытие задачи с проверкой инварианта дерева (FR-4).
@@ -916,24 +987,35 @@ class TasksRepository {
         throw StateError('Не обработаны задачи проекта: '
             '${unhandled.map((t) => t.title).join(', ')}');
       }
-      for (final t in active) {
-        if (closeIds.contains(t.id)) {
-          await (db.update(db.tasks)..where((x) => x.id.equals(t.id))).write(
-            TasksCompanion(
-              status: const Value('done'),
-              completedAt: Value(_ms(now)),
-              updatedAt: Value(_ms(now)),
-            ),
-          );
-        } else {
-          await (db.update(db.tasks)..where((x) => x.id.equals(t.id))).write(
-            TasksCompanion(
-              projectId: const Value(null),
-              updatedAt: Value(_ms(now)),
-            ),
-          );
-        }
-        await _log(t.id, 'upsert', null, now);
+      final all = await _allTasks();
+      final parentDetachIds = <String>{
+        for (final parentId in closeIds)
+          for (final candidate in all)
+            if (candidate.parentId == parentId &&
+                candidate.status == TaskStatus.active &&
+                !closeIds.contains(candidate.id))
+              candidate.id,
+      };
+      final idsToWrite = <String>{
+        ...active.map((row) => row.id),
+        ...parentDetachIds,
+      };
+      for (final taskId in idsToWrite) {
+        final closing = closeIds.contains(taskId);
+        await (db.update(db.tasks)..where((x) => x.id.equals(taskId))).write(
+          TasksCompanion(
+            status: closing ? const Value('done') : const Value.absent(),
+            completedAt: closing ? Value(_ms(now)) : const Value.absent(),
+            parentId: parentDetachIds.contains(taskId)
+                ? const Value(null)
+                : const Value.absent(),
+            projectId: detachIds.contains(taskId)
+                ? const Value(null)
+                : const Value.absent(),
+            updatedAt: Value(_ms(now)),
+          ),
+        );
+        await _log(taskId, 'upsert', null, now);
       }
       await (db.update(db.projects)..where((p) => p.id.equals(id))).write(
         ProjectsCompanion(archived: const Value(true)),
@@ -1199,7 +1281,7 @@ final poolFocusProvider = Provider.autoDispose
 final poolQueueProvider = Provider.autoDispose
     .family<List<TaskItem>, ({String? projectId, String? tagId})>((ref, key) {
   final tasks = ref.watch(poolTasksProvider(key)).value ?? const <TaskItem>[];
-  return focusQueue(withPoolBonuses(tasks, ref), DateTime.now(),
+  return focusQueue(withPoolBonuses(tasks, ref), ref.watch(focusClockProvider),
       cfg: ref.watch(focusConfigProvider));
 });
 

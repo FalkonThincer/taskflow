@@ -2,6 +2,13 @@ import 'dart:io';
 
 import 'package:sqlite3/sqlite3.dart';
 
+/// Старое Drift-соединение может завершить первый снимок одной из этих
+/// ошибок, пока sync заменяет provider и рабочий файл. Следующий запрос уже
+/// использует новое соединение; остальные ошибки не маскируются.
+bool isDatabaseReplacementError(Object error) =>
+    error is StateError ||
+    '$error'.contains('Channel was closed before receiving a response');
+
 /// Чтение монотонной ревизии файла БД (settings.db_revision).
 /// Работаем на временной копии — исходный файл не блокируем.
 int revisionOf(File f) {

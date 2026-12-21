@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -180,5 +181,62 @@ void main() {
       expect(tasks.single.scheduledAt,
           DateTime(day.year, day.month, day.day, 12, 0));
     });
+  });
+
+  testWidgets(
+      'на Windows край календаря не дёргается, а стрелка месяца работает',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await tester.runAsync(() async {
+        await initializeDateFormatting('ru_RU');
+        await pumpPage(tester, const CalendarPage());
+        final calendar = tester.widget<TableCalendar<TaskItem>>(
+            find.byType(TableCalendar<TaskItem>));
+        expect(calendar.availableGestures, AvailableGestures.none);
+        expect(calendar.sixWeekMonthsEnforced, isTrue);
+
+        final pageFinder = find.descendant(
+            of: find.byType(TableCalendar<TaskItem>),
+            matching: find.byType(PageView));
+        final pageView = tester.widget<PageView>(pageFinder);
+        final controller = pageView.controller!;
+        final initialPage = controller.page!.round();
+        final initialHeight = tester.getSize(pageFinder).height;
+        expect(pageView.physics, isA<NeverScrollableScrollPhysics>());
+
+        await tester.timedDrag(find.text('6').first, const Offset(-150, 0),
+            const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(controller.page!.round(), initialPage);
+
+        await tester.tap(find.byIcon(Icons.chevron_right).last);
+        await tester.pump();
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(controller.page!.round(), initialPage + 1);
+        expect(tester.getSize(pageFinder).height, initialHeight);
+      });
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('на Android свайпы и высота календаря не меняются',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.runAsync(() async {
+        await initializeDateFormatting('ru_RU');
+        await pumpPage(tester, const CalendarPage());
+        final calendar = tester.widget<TableCalendar<TaskItem>>(
+            find.byType(TableCalendar<TaskItem>));
+        expect(calendar.availableGestures, AvailableGestures.all);
+        expect(calendar.sixWeekMonthsEnforced, isFalse);
+      });
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }

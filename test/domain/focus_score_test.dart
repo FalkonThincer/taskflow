@@ -236,6 +236,30 @@ void main() {
     });
   });
 
+  group('nextFocusChange', () {
+    test('выбирает ближайшее из окна события, offset и полуночи', () {
+      final offsetUntil = now.add(const Duration(minutes: 20));
+      final eventStart = now.add(const Duration(minutes: 40));
+      final tasks = [
+        task('a').applyBoost(10, offsetUntil),
+        task('e', scheduledAt: eventStart),
+      ];
+
+      expect(nextFocusChange(tasks, now), offsetUntil);
+      expect(nextFocusChange([tasks[1]], now),
+          eventStart.subtract(const Duration(minutes: 15)));
+      expect(nextFocusChange([task('plain')], now), endOfDay(now));
+    });
+
+    test('истёкшие offset и события не создают переход в прошлом', () {
+      final tasks = [
+        task('a').applyBoost(10, now.subtract(const Duration(seconds: 1))),
+        task('e', scheduledAt: now.subtract(const Duration(hours: 1))),
+      ];
+      expect(nextFocusChange(tasks, now), endOfDay(now));
+    });
+  });
+
   group('offsetForPosition', () {
     test('между соседями — середина интервала', () {
       // base 50, соседи 100 и 60 → цель 80 → offset +30.

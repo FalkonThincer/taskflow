@@ -194,7 +194,8 @@ void main() {
   test('MCP: update_task частично обновляет поля, проект, теги и родителя',
       () async {
     final repo = container.read(tasksRepositoryProvider);
-    final parentId = await repo.createTask(title: 'Родитель');
+    final parentId =
+        await repo.createTask(title: 'Родитель', projectName: 'TaskFlow');
     final id = await repo.createTask(
       title: 'Исходная',
       notes: 'Сохранить заметку',

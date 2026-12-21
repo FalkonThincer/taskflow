@@ -6,7 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../domain/focus_score.dart';
 import '../../domain/models.dart';
 import '../../domain/quick_parse.dart';
 import '../../domain/recurrence.dart';
@@ -213,11 +212,16 @@ class ApiServer {
   Future<TaskItem?> _focusTask() async {
     final all = await _repo.getAll();
     final active = all.where((t) => t.status == TaskStatus.active).toList();
-    // Та же формула и коэффициенты, что в UI (FR-6).
-    final settingsRows = await _repo.db.select(_repo.db.settings).get();
-    final settings = {for (final r in settingsRows) r.key: r.value};
-    final queue = focusQueue(active, DateTime.now(),
-        cfg: focusConfigFromSettings(settings));
+    final db = _repo.db;
+    final settingsRows = await db.select(db.settings).get();
+    final queue = rankFocusTasks(
+      tasks: active,
+      settings: {for (final r in settingsRows) r.key: r.value},
+      projects: await db.select(db.projects).get(),
+      tags: await db.select(db.tags).get(),
+      links: await db.select(db.taskTags).get(),
+      now: DateTime.now(),
+    );
     return queue.isEmpty ? null : queue.first;
   }
 

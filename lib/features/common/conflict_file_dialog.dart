@@ -10,7 +10,8 @@ import '../../data/sync/db_sync.dart';
 /// taskflow.sync-conflict-* означает: два устройства писали в базу
 /// одновременно, и синхронизатор не смог выбрать версию сам.
 /// Пользователь видит читаемый diff версий и решает, чья версия
-/// побеждает; после выбора все конфликтные копии в папке удаляются.
+/// побеждает; удаляется только явно обработанная копия, остальные ветки
+/// остаются доступными для следующего выбора.
 Future<void> showConflictFileDialog(BuildContext context, DbSyncService sync,
     File conflictFile, ConflictDiff diff) async {
   final name = p.basename(conflictFile.path);
@@ -31,6 +32,7 @@ Future<void> showConflictFileDialog(BuildContext context, DbSyncService sync,
             _DiffSection(title: 'Появятся задачи', items: diff.onlyInConflict),
             _DiffSection(title: 'Изменятся', items: diff.changed),
             _DiffSection(title: 'Пропадут', items: diff.onlyInCurrent),
+            _DiffSection(title: 'Другие данные', items: diff.otherChanges),
             const SizedBox(height: 8),
             const Text('Текущие данные при замене сохраняются в '
                 'страховочную копию.'),
@@ -59,8 +61,8 @@ Future<void> showConflictFileDialog(BuildContext context, DbSyncService sync,
     await sync.resolveConflictKeepCurrent(rejectedFile: conflictFile);
   }
   await sync.markConflictHandled(conflictFile);
-  // Конфликт разрешён — старые конфликтные копии (в т.ч. от прошлых
-  // гонок) бесполезны и не должны копиться в общей папке.
+  // Удаляем только явно обработанную ветку; остальные будут показаны
+  // отдельно и не исчезнут вместе с этим решением.
   await sync.purgeConflictFiles();
 }
 

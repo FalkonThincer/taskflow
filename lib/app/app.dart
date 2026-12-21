@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
@@ -72,7 +73,9 @@ class _TaskflowAppState extends ConsumerState<TaskflowApp>
     // и актуальным.
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      ref.read(dbSyncServiceProvider).flush();
+      unawaited(ref.read(dbSyncServiceProvider).flush().catchError((Object e) {
+        debugPrint('[sync] сохранение при уходе в фон не удалось: $e');
+      }));
     }
   }
 
@@ -137,8 +140,7 @@ class _TaskflowAppState extends ConsumerState<TaskflowApp>
     // мобильную вёрстку без пересборки под Android. Дебаг-функция:
     // доступна только при включённом режиме отладки (меню трея), сам
     // переключатель — по правому клику на окне приложения.
-    final phoneEmulation =
-        isDesktop &&
+    final phoneEmulation = isDesktop &&
         settings['debug_mode'] == '1' &&
         settings['phone_emulation'] == '1';
 
@@ -209,7 +211,7 @@ class NotificationSync extends ConsumerWidget {
     ref.listen(settingsProvider, (_, __) => _reschedule(ref));
     // Виджет зависит ещё и от названия проекта, которое может измениться
     // без изменения самой задачи.
-    ref.listen(focusTaskProvider, (_, __) => _updateWidget(ref));
+    ref.listen(focusQueueProvider, (_, __) => _reschedule(ref));
     ref.listen(projectsProvider, (_, __) => _updateWidget(ref));
     return child;
   }
@@ -218,7 +220,13 @@ class NotificationSync extends ConsumerWidget {
     final tasks = ref.read(activeTasksProvider).value ?? const [];
     final settings =
         ref.read(settingsProvider).value ?? const <String, String>{};
-    ref.read(notificationServiceProvider).reschedule(tasks, settings);
+    unawaited(ref
+        .read(notificationServiceProvider)
+        .reschedule(tasksWithPoolBonuses(tasks, ref.read(poolBonusesProvider)),
+            settings)
+        .catchError((Object e) {
+      debugPrint('[notify] не удалось обновить расписание: $e');
+    }));
     _updateWidget(ref);
   }
 

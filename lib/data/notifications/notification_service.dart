@@ -9,6 +9,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../../domain/focus_score.dart';
 import '../../domain/models.dart';
+import '../tasks_repository.dart';
 
 final notificationServiceProvider =
     Provider<NotificationService>((_) => NotificationService());
@@ -18,11 +19,9 @@ class _Pending {
   final int id;
   final String title;
   final String body;
-  DateTime at;
-  final bool repeatDaily;
+  final DateTime at;
 
-  _Pending(this.id, this.title, this.body, this.at,
-      {this.repeatDaily = false});
+  _Pending(this.id, this.title, this.body, this.at);
 }
 
 /// Планировщик уведомлений (FR-8).
@@ -85,8 +84,25 @@ class NotificationService {
     _ready = true;
   }
 
-  /// Полный пересчёт расписания уведомлений.
-  Future<void> reschedule(
+  int _scheduleGeneration = 0;
+  Future<void> _scheduleTail = Future<void>.value();
+
+  /// Полный пересчёт расписания уведомлений. Запросы ставятся в очередь;
+  /// устаревшие до начала выполнения схлопываются, поэтому медленный
+  /// cancelAll старого вызова не может стереть более новое расписание.
+  Future<void> reschedule(List<TaskItem> tasks, Map<String, String> settings) {
+    final generation = ++_scheduleGeneration;
+    final operation = _scheduleTail.then((_) async {
+      if (generation != _scheduleGeneration) return;
+      await _rescheduleNow(tasks, settings);
+    });
+    _scheduleTail = operation.catchError((Object error) {
+      debugPrint('[notify] пересчёт расписания не удался: $error');
+    });
+    return operation;
+  }
+
+  Future<void> _rescheduleNow(
       List<TaskItem> tasks, Map<String, String> settings) async {
     if (!_ready) return;
     await _plugin.cancelAll();
@@ -137,24 +153,30 @@ class NotificationService {
               'Дедлайн через ${deadlineOffset.inHours} ч', t.title, before));
         }
         if (deadline.isAfter(now)) {
-          desired.add(
-              _Pending(_id(t.id, 'deadline'), 'Дедлайн наступил', t.title,
-                  deadline));
+          desired.add(_Pending(
+              _id(t.id, 'deadline'), 'Дедлайн наступил', t.title, deadline));
         }
       }
     }
 
-    // Ежедневное уведомление о фокус-задаче (FR-8.3).
+    // Ежедневный фокус рассчитывается для момента каждого показа: событие
+    // может войти в окно, а offset — истечь между записями в БД. Системные
+    // repeat-уведомления хранят один статический title, поэтому планируем
+    // скользящий месяц однократных показов и обновляем его при каждом запуске
+    // приложения или изменении данных. Бонусы уже применены вызывающим кодом.
     final minutes = int.tryParse(settings['daily_focus_minutes'] ?? '') ??
         _defaultDailyFocusMinutes;
-    final queue = focusQueue(tasks, now);
-    if (queue.isNotEmpty) {
-      var at = DateTime(now.year, now.month, now.day, minutes ~/ 60,
-          minutes % 60);
-      if (!at.isAfter(now)) at = at.add(const Duration(days: 1));
-      desired.add(_Pending(
-          _dailyFocusId, 'Задача дня', queue.first.title, at,
-          repeatDaily: true));
+    final cfg = focusConfigFromSettings(settings);
+    for (var day = 0; day < 30; day++) {
+      final date = DateTime(now.year, now.month, now.day + day);
+      final at = DateTime(
+          date.year, date.month, date.day, minutes ~/ 60, minutes % 60);
+      if (!at.isAfter(now)) continue;
+      final queue = focusQueue(tasks, at, cfg: cfg);
+      if (queue.isNotEmpty) {
+        desired.add(
+            _Pending(_dailyFocusId + day, 'Задача дня', queue.first.title, at));
+      }
     }
 
     if (desired.isEmpty) return;
@@ -194,8 +216,7 @@ class NotificationService {
         androidScheduleMode: _canExactAlarms
             ? AndroidScheduleMode.exactAllowWhileIdle
             : AndroidScheduleMode.inexactAllowWhileIdle,
-        matchDateTimeComponents:
-            n.repeatDaily ? DateTimeComponents.time : null,
+        matchDateTimeComponents: null,
       );
     } catch (_) {
       // Платформа не поддержала — заберёт fallback-таймер.
@@ -242,10 +263,6 @@ class NotificationService {
         debugPrint('[notify] не удалось показать уведомление: $e');
       }
       _pending.remove(n);
-      if (n.repeatDaily) {
-        n.at = n.at.add(const Duration(days: 1));
-        _pending.add(n);
-      }
     }
     if (_pending.isEmpty) {
       _timer?.cancel();
